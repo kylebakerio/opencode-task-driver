@@ -7,13 +7,34 @@
 //   event                                  session.status / session.idle (follow-ups), session.error and assistant
 //                                          errors (no follow-up after a failure or an abort), session.created
 //                                          (sub-agent sessions are left alone), session.compacted, todo.updated
-//   chat.message                           a follow-up arrived (delivered) or the user said something else
+//                                          (enforce: the list it follows; focus v4: the current task's step list)
+//   chat.message                           a follow-up arrived (delivered) or the user said something else (focus v4:
+//                                          the request becomes task 1, a later message a new task)
 //   experimental.chat.messages.transform   marks "the next system prompt is a main-agent request"; focus mode: the
-//                                          clean slate (the model's view, and the summarizer's, starts at the task)
+//                                          clean slate (the model's view, and the summarizer's, starts at the task);
+//                                          focus v4: the compaction anchor on the model's view after a summary
 //   experimental.chat.system.transform     the planning instructions / the task block (focus: the task context,
 //                                          appended to opencode's system prompt: one system message, not two)
-//   experimental.session.compacting        the task list goes into the summarizer's prompt
+//   experimental.session.compacting        the task list goes into the summarizer's prompt (focus v4: and the checklist
+//                                          ask for the current task)
+//   tool.definition                        focus v4.2 (leanTools): short task-tool descriptions until the model starts a
+//                                          task list (opencode 1.18.34 calls it on every step, for every tool, with only
+//                                          the tool's id: the session is the one main session this process has seen)
+//   tool.execute.before                    focus v4.2.1 (fileFirst): between start_task_list and a filed list, every other
+//                                          tool call is refused (the hook throws; the model reads the text, how to call
+//                                          file_tasks, as the call's error); the 3rd refusal, or the 3rd failed filing (a
+//                                          malformed or rejected file_tasks / add_task), cancels the started list (back to
+//                                          the no-list state); one strike per step (parallel calls in a response share one)
+//   tool.execute.after                     focus: the file map; v4.2: the end of a plan-first window (a file change);
+//                                          v4.2.1: how to file, after the error of a malformed filing call
+//   (v4.2.2, finalReport: finish_task / give_up_task take a report beside the handoff; no hook of its own)
+//   (v4.3-1, choiceGate: start_multi_task / start_single_task in place of start_task_list; before the choice every other
+//    tool call is refused through tool.execute.before, the 3rd strike proceeds as one task; one re-prompt at a stop)
 //   dispose                                last state write
+//
+// v4.2 reads the session's interaction mode from globalThis[Symbol.for("opencode.interaction-mode")] (a Map: session id
+// -> "interactive" | "plan-first" | "autonomous"; no Map, no entry or another value: autonomous). The plugin that
+// publishes it owns plan-first's window ("plan-first" while open, "autonomous" after); this one only records it.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -65,10 +86,25 @@ function gitFiles(snap) {
     return gitEntries(snap.top, snap.base).filter((e) => !was.has(e.s + "\0" + e.p));
   } catch { return null; }
 }
-// the text of a user message as the model saw it (text parts, attached file contents included)
-function userText(parts) {
-  return (parts || []).filter((x) => x && x.type === "text" && !x.ignored && x.text).map((x) => x.text).join("\n").trim();
+// the text of a user message as the model saw it (text parts, attached file contents included); typed (v4.2,
+// typedFirstMessage): only the parts the user typed (opencode's synthetic parts -- attached file contents, its own
+// continue turn, a mode-switch note -- left out)
+function userText(parts, typed = false) {
+  return (parts || []).filter((x) => x && x.type === "text" && !x.ignored && x.text && !(typed && x.synthetic)).map((x) => x.text).join("\n").trim();
 }
+
+// v4.2: the interaction mode another plugin publishes per session (read at each decision, never cached)
+const MODE_KEY = Symbol.for("opencode.interaction-mode");
+const MODES = new Set(["interactive", "plan-first", "autonomous"]);
+function interactionMode(sid) {
+  try {
+    const m = globalThis[MODE_KEY];
+    const v = m && typeof m.get === "function" ? m.get(sid) : undefined;
+    return MODES.has(v) ? v : "autonomous";
+  } catch { return "autonomous"; }
+}
+// tools that change files (bash is checked through git)
+const FILE_TOOLS = new Set(["edit", "write", "multiedit", "patch", "apply_patch"]);
 
 // "prompt": the plugin sends follow-ups itself (TUI, `opencode serve`, `opencode run --attach` servers).
 // "file":   it only records them in the state file (`pending`) for an outside driver to send, e.g. with
@@ -112,17 +148,89 @@ export const TaskDriver = async (input, options = {}) => {
   // it; the handoff asks for locations) and testRule (task tests only while working, the full suite once at the end).
   // Both off: focus is exactly 0.3.0's (no feature on the state, no tool hook, the 0.3.0 texts).
   // requirementsCheck (0.3.1, on by default): the closing request also asks to check the request's requirements.
+  // v4 (0.4.0), each on by default; all four off = 0.3.2 exactly (test/v4-compat.test.js): implicitTasks (every session is
+  // a task list: the request is task 1 when nothing is filed, a new user message a new task), compactionAnchor (the
+  // checklist for the summarizer, the task's words + step list + todo-list line after a summary, "Continue with the
+  // task."), stepLists (a step list per task in opencode's todo list; one follow-up for an implicit task's open steps),
+  // requestWords (the filing texts ask for the request's own words). continueTexts: messages an outside driver sends to
+  // continue the current task (never a new task). v4.1 (0.4.1), on by default; off = 0.4.0 exactly (test/v41-compat.test.js):
+  // plannerNotes (file_tasks' items take an optional `notes`, what the model saw in the code, shown labelled as not
+  // verified in that task's context only). v4.2 (0.4.2), each on by default; all six off = 0.4.1 exactly
+  // (test/v42-compat.test.js): doneNotes (a note's result ends with the task's status; notes shown as progress notes under
+  // it), notesAnyTask (a note can go on a later task), startGate (one short line before any list; start_task_list returns
+  // the planning instructions), leanTools (short tool descriptions until the list is started), interactiveAnswers (the
+  // interaction mode from the shared key; inert without it), typedFirstMessage (the first-message capture is typed text only).
+  // v4.2.1 (0.4.2.1), each on by default; both off = 0.4.2 exactly (test/v421-compat.test.js): taskWording (the request's
+  // items are tasks -- bugs, features, questions -- in the one line, start_task_list's instructions and the tool texts; no
+  // planner-notes line in the instructions), fileFirst (other tool calls refused between start_task_list and filing; the
+  // 3rd refusal cancels the started list: the request is worked in the no-list state, the start gate does not re-arm for it).
+  // Build 0.4.2-1: the refusals say how to file; one strike per step; the 3rd failed filing (malformed / rejected file_tasks
+  // or add_task) cancels too; add_task before a filed list is its first task; a single filed task shows the request once.
+  // v4.2.2 (0.4.2-3), on by default; off = 0.4.2-2 exactly (test/v422-compat.test.js): finalReport (finish_task / give_up_task
+  // take a `report` beside the handoff: what the user reads at the end, kept with the task and shown to no later task; once
+  // every task is closed the task context shows every report and the closing request asks for the final summary from them).
+  // v4.3-1 (0.4.3-1), on by default; off = 0.4.2-3 exactly (test/v431-compat.test.js): choiceGate (before any list the one
+  // line is a forced start choice: start_multi_task = start_task_list's flow, start_single_task = the no-list flow; other
+  // calls before the choice refused, one strike per step, the 3rd proceeds as one task; one re-prompt at a stop).
+  // The single path (each on by default, inert without choiceGate): start_single_task's reply is the todo guidance (TODO_GUIDE);
+  // singleTodoFirst (after it, every call but todowrite refused until the first todowrite; the 3rd strike goes on, todo_skipped);
+  // singleTodoEndCheck (a stop with open todo items gets a follow-up naming them, at most 2 per session).
+  // v4.3-2 (0.4.3-2), on by default; off = 0.4.3-1 exactly (test/v432-compat.test.js): choiceOneTask (the gate in the trial's
+  // wording B: the gate line + "Several symptoms of one bug, the steps of one change, and investigating then fixing one problem
+  // are each one task.").
   const features = mode === "focus" ? { file_map: options.fileMap !== false, test_rule: options.testRule !== false,
-                                        requirements_check: options.requirementsCheck !== false } : null;
+                                        requirements_check: options.requirementsCheck !== false,
+                                        implicit_tasks: options.implicitTasks !== false, compaction_anchor: options.compactionAnchor !== false,
+                                        step_lists: options.stepLists !== false, request_words: options.requestWords !== false,
+                                        planner_notes: options.plannerNotes !== false,
+                                        done_notes: options.doneNotes !== false, notes_any_task: options.notesAnyTask !== false,
+                                        start_gate: options.startGate !== false, lean_tools: options.leanTools !== false,
+                                        interactive_answers: options.interactiveAnswers !== false, typed_first_message: options.typedFirstMessage !== false,
+                                        task_wording: options.taskWording !== false, file_first: options.fileFirst !== false,
+                                        final_report: options.finalReport !== false, choice_gate: options.choiceGate !== false,
+                                        single_todo_first: options.singleTodoFirst !== false, single_todo_end_check: options.singleTodoEndCheck !== false,
+                                        choice_one_task: options.choiceOneTask !== false } : null;
   const featureList = features ? [...(features.file_map ? ["file-map"] : []), ...(features.test_rule ? ["test-rule"] : []),
-                                  ...(features.requirements_check ? ["requirements-check"] : [])] : [];
-  log({ event: "loaded", mode, delivery, version: core.VERSION, ...opts, ...(featureList.length ? { features: featureList } : {}) });
+                                  ...(features.requirements_check ? ["requirements-check"] : []),
+                                  ...(features.implicit_tasks ? ["implicit-tasks"] : []), ...(features.compaction_anchor ? ["compaction-anchor"] : []),
+                                  ...(features.step_lists ? ["step-lists"] : []), ...(features.request_words ? ["request-words"] : []),
+                                  ...(features.planner_notes ? ["planner-notes"] : []),
+                                  ...(features.done_notes ? ["done-notes"] : []), ...(features.notes_any_task ? ["notes-any-task"] : []),
+                                  ...(features.start_gate ? ["start-gate"] : []), ...(features.lean_tools ? ["lean-tools"] : []),
+                                  ...(features.interactive_answers ? ["interactive-answers"] : []), ...(features.typed_first_message ? ["typed-first-message"] : []),
+                                  ...(features.task_wording ? ["task-wording"] : []), ...(features.file_first ? ["file-first"] : []),
+                                  ...(features.final_report ? ["final-report"] : []), ...(features.choice_gate ? ["choice-gate"] : []),
+                                  ...(features.single_todo_first ? ["single-todo-first"] : []), ...(features.single_todo_end_check ? ["single-todo-end-check"] : []),
+                                  ...(features.choice_one_task ? ["choice-one-task"] : [])] : [];
+  const continueTexts = Array.isArray(options.continueTexts) ? options.continueTexts.filter((x) => typeof x === "string" && x.trim()) : [];
+  log({ event: "loaded", mode, delivery, version: core.VERSION, ...opts, ...(featureList.length ? { features: featureList } : {}),
+        ...(continueTexts.length ? { continue_texts: continueTexts.length } : {}) });
   const focus = mode === "focus";
+  const implicit = focus && features.implicit_tasks;
+  const typed = focus && features.typed_first_message;                 // v4.2
+  const askMode = focus && features.interactive_answers;               // v4.2: read the interaction mode
+  const modeOf = (sid) => (askMode ? interactionMode(sid) : "autonomous");
   const directory = (input && (input.directory || input.worktree)) || process.cwd();
   const gitStart = focus ? gitSnapshot(directory) : null;   // the workspace before this process's model did anything
 
   // ---- per-session records ----
   const recs = new Map();          // session id -> {state, busy, child, lastErr, cycleErr, agent, model}
+  const mains = new Set();         // v4.2 (leanTools): the main (not sub-agent) sessions this process has seen
+  const seeMain = (sid) => { if (sid && !rec(sid).child) mains.add(sid); };
+  // v4.2: a plan-first window: recorded when seen open, its end recorded (state plan_phase, event plan-phase-ended)
+  const notePhase = (sid, s) => {      // at idle / a tool / a step: open when the mode reads plan-first, closed when no longer
+    if (!askMode || !s) return false;
+    const opened = core.notePlanFirst(s, modeOf(sid));
+    const closed = core.syncPlanPhase(s, modeOf(sid));
+    if (closed) log({ event: "plan-phase-ended", session: sid, why: closed.why });
+    return opened || !!closed;
+  };
+  const endPhase = (sid, s, why) => {
+    if (!askMode || !s) return false;
+    const e = core.endPlanPhase(s, why);
+    if (e) log({ event: "plan-phase-ended", session: sid, why });
+    return !!e;
+  };
   const mainStep = new Set();      // sessions whose next system prompt belongs to a main-agent request
   const compactingNow = new Set(); // sessions in the middle of a compaction
   const rec = (sid) => {
@@ -161,6 +269,11 @@ export const TaskDriver = async (input, options = {}) => {
     } catch (e) { log({ event: "error", session: sid, error: "save: " + String(e && e.message || e) }); }
   }
   const guard = (where, fn) => { try { return fn(); } catch (e) { log({ event: "error", where, error: String(e && e.stack || e).slice(0, 800) }); } };
+  // v4.2.1: which model request a tool call came from. messages.transform runs once per request of a session, and the
+  // calls of one response run before the next one, so calls made in parallel share the key; the process part keeps keys
+  // of different `opencode run` processes apart (the state file carries the last one over)
+  const PROC = `${process.pid}.${Date.now().toString(36)}`;
+  const stepKey = (sid) => `${PROC}:${rec(sid).steps || 0}`;
 
   // ---- follow-ups ----
   async function send(sid, text) {
@@ -188,9 +301,20 @@ export const TaskDriver = async (input, options = {}) => {
     const s = peek(sid);
     if (!s) return;                       // nothing filed (tasks) / no todo list seen (enforce): inert
     if (s.pending) { log({ event: "pending-dropped", session: sid, kind: s.pending.kind }); s.pending = null; }
+    if (notePhase(sid, s)) save(sid);
+    if (askMode && core.quietIdle(s, modeOf(sid))) {   // v4.2: the user is there to answer: nothing decided, nothing sent
+      save(sid);
+      log({ event: "idle-interactive", session: sid, mode: modeOf(sid), via });
+      return;
+    }
     const before = s.stopped;
     const curBefore = focus ? (core.currentTask(s) || { id: 0 }).id : 0;
+    const choiceBefore = focus && features.choice_gate ? (core.choiceRecord(s) || {}).choice : undefined;
     const act = core.decide(s, opts);
+    if (focus && features.choice_gate) {       // v4.3-1: a second stop without the choice proceeds as one task
+      const c = core.choiceRecord(s);
+      if (c && c.choice && c.choice !== choiceBefore) log({ event: "choice", session: sid, choice: c.choice, tool: c.tool, via: c.via, calls_before: c.calls_before, refused: c.refused, task: c.task });
+    }
     if (focus && s.tasks.length && (core.currentTask(s) || { id: 0 }).id !== curBefore) {   // the plugin moved on (set a task aside): the follow-up starts the next view; git runs only then
       const b = core.markBoundary(s, curBefore, { at: Date.now(), message: null, files: gitFiles(s.git), tool: false });
       if (b) log({ event: "boundary", session: sid, n: b.n, task: b.task, by: "followup" });
@@ -215,7 +339,7 @@ export const TaskDriver = async (input, options = {}) => {
         case "session.created":
         case "session.updated": {
           const info = p.info;
-          if (info && info.id && info.parentID) rec(info.id).child = true;
+          if (info && info.id && info.parentID) { rec(info.id).child = true; mains.delete(info.id); }
           break;
         }
         case "session.status": {
@@ -251,10 +375,15 @@ export const TaskDriver = async (input, options = {}) => {
           break;
         }
         case "todo.updated": {
-          if (mode !== "enforce" || !p.sessionID || rec(p.sessionID).child) break;
-          const s = stateFor(p.sessionID);
-          s.todos = (Array.isArray(p.todos) ? p.todos : []).map((t) => ({ id: t.id, content: t.content, status: t.status }));
-          save(p.sessionID);
+          if (!p.sessionID || rec(p.sessionID).child) break;
+          if (mode === "enforce") {
+            const s = stateFor(p.sessionID);
+            s.todos = (Array.isArray(p.todos) ? p.todos : []).map((t) => ({ id: t.id, content: t.content, status: t.status }));
+            save(p.sessionID);
+          } else if (focus && features.step_lists) {   // v4: the current task's step list
+            const s = peek(p.sessionID);
+            if (s && core.noteTodos(s, p.todos)) save(p.sessionID);
+          }
           break;
         }
       }
@@ -267,13 +396,18 @@ export const TaskDriver = async (input, options = {}) => {
       if (inp.agent) r.agent = inp.agent;
       if (inp.model) r.model = inp.model;
       r.lastErr = null; r.cycleErr = null;
+      seeMain(sid);
       const s = peek(sid);
-      if (focus && !r.child && r.firstText === undefined && !s) r.firstText = userText(out && out.parts) || null;   // a candidate for the request
-      if (!s || !s.pending) return;
-      const text = ((out && out.parts) || []).filter((x) => x && x.type === "text" && !x.synthetic).map((x) => x.text).join("\n");
-      const ev = core.seeUserMessage(s, text);
-      save(sid);
-      if (ev) log({ session: sid, ...ev });
+      if (focus && !r.child && r.firstText === undefined && !s) r.firstText = userText(out && out.parts, typed) || null;   // a candidate for the request
+      let delivered = false;
+      if (s && s.pending) {
+        const text = ((out && out.parts) || []).filter((x) => x && x.type === "text" && !x.synthetic).map((x) => x.text).join("\n");
+        const ev = core.seeUserMessage(s, text);
+        save(sid);
+        if (ev) log({ session: sid, ...ev });
+        delivered = !!ev && ev.event === "delivered";
+      }
+      if (implicit && !r.child && !delivered) newRequest(sid, out && out.parts, "message");
     }),
 
     "experimental.chat.messages.transform": async (_inp, out) => guard("messages.transform", () => {
@@ -282,8 +416,14 @@ export const TaskDriver = async (input, options = {}) => {
       const sid = last && last.info && last.info.sessionID;
       if (!sid) return;
       const summarizer = compactingNow.has(sid);
-      if (focus && !rec(sid).child) focusView(sid, msgs, summarizer ? "summarizer" : "request");
+      if (focus && !rec(sid).child) {
+        focusView(sid, msgs, summarizer ? "summarizer" : "request");
+        if (!summarizer) anchorView(sid, msgs);                 // v4: never on the summarizer's own view
+      }
       if (summarizer) { compactingNow.delete(sid); return; }   // the summarizer's request
+      rec(sid).steps = (rec(sid).steps || 0) + 1;             // v4.2.1: the step tool calls belong to (stepKey)
+      seeMain(sid);
+      if (askMode && !rec(sid).child) { const s = peek(sid); if (s && notePhase(sid, s)) save(sid); }   // v4.2: the window, each step
       mainStep.add(sid);
     }),
 
@@ -305,9 +445,11 @@ export const TaskDriver = async (input, options = {}) => {
       const last = out.system.length - 1;
       if (focus && last >= 0 && typeof out.system[last] === "string") out.system[last] = `${out.system[last]}\n\n${block}`;
       else out.system.push(block);
-      if (s.tasks.length && s.view.key !== key) {
+      if (s.tasks.length && s.view && s.view.key !== key) {
         save(sid);
         log({ event: "shown", session: sid, key: s.view.key, chars: block.length });
+        const rep = focus && features.final_report ? core.reportSizes(s) : null;   // v4.2.2: the reports, once every task is closed
+        if (rep) log({ event: "report-shown", session: sid, key: s.view.key, ...rep });
       }
     }),
 
@@ -317,14 +459,22 @@ export const TaskDriver = async (input, options = {}) => {
       compactingNow.add(sid);
       if (!core.drivesTasks(mode)) return;
       const s = peek(sid);
+      const anchor = focus && s ? core.noteCompacting(s) : null;   // v4: the task this summary is for, and its step list now
+      const asked = (ask) => { if (ask && anchor) log({ event: "anchor-asked", session: sid, task: anchor.task, kind: anchor.kind, todos: anchor.todos.length }); };
       if (focus && s && core.priorSummaryBeforeBoundary(s) && out) {
         // opencode would hand the summarizer its previous summary, written before this task began, to carry forward
-        out.prompt = core.summarizerPrompt(s);
+        const ask = core.anchorAsk(s, "## Goal");
+        out.prompt = core.summarizerPrompt(s) + (ask ? "\n\n" + ask : "");
         log({ event: "compaction-prompt", session: sid, tasks: s.tasks.length, reason: "previous summary predates the task" });
+        asked(ask);
+        if (anchor) save(sid);
         return;
       }
       const ctx = s && core.compactionContext(s);
       if (ctx && out && Array.isArray(out.context)) { out.context.push(ctx); log({ event: "compaction-context", session: sid, tasks: s.tasks.length }); }
+      const ask = s && focus ? core.anchorAsk(s) : null;
+      if (ask && out && Array.isArray(out.context)) { out.context.push(ask); asked(ask); }
+      if (anchor) save(sid);
     }),
 
     dispose: async () => guard("dispose", () => {
@@ -341,7 +491,11 @@ export const TaskDriver = async (input, options = {}) => {
       const r = rec(sid);
       const first = msgs[0];
       if (r.firstText === undefined && first && first.info && first.info.role === "user" && !(first.parts || []).some((x) => x && x.type === "compaction"))
-        r.firstText = userText(first.parts) || null;
+        r.firstText = userText(first.parts, typed) || null;
+      if (implicit && kind === "request") {   // v4: a request chat.message never showed (it is task 1 all the same)
+        const u = msgs.find((m) => m && m.info && m.info.role === "user" && !(m.parts || []).some((x) => x && x.type === "compaction"));
+        if (u) newRequest(sid, u.parts, "view");
+      }
       return;
     }
     const view = core.viewMessages(s, msgs);
@@ -356,6 +510,33 @@ export const TaskDriver = async (input, options = {}) => {
     if (rec(sid).viewLogged !== key) { rec(sid).viewLogged = key; log({ event: "view", session: sid, kind, boundary: s.boundary.n, dropped, kept: msgs.length }); }
   }
 
+  // v4: a user message that is not the plugin's own follow-up. The words the user typed (opencode's synthetic parts --
+  // attached file contents, its automatic continue turn -- are left out; a compaction request is not a message).
+  function newRequest(sid, parts, via) {
+    const ps = parts || [];
+    if (ps.some((x) => x && x.type === "compaction")) return;
+    const words = ps.filter((x) => x && x.type === "text" && !x.synthetic && !x.ignored && x.text).map((x) => x.text).join("\n").trim();
+    if (!words) return;
+    const s = stateFor(sid);
+    const had = askMode && !!s.plan_phase;
+    const e = core.seeRequest(s, words, { continueTexts, ...(askMode ? { interaction: modeOf(sid) } : {}) });
+    if (!e) { if (askMode && !had && s.plan_phase) save(sid); return; }
+    save(sid);
+    log({ session: sid, ...e, via });
+    if (e.plan_phase_ended) log({ event: "plan-phase-ended", session: sid, why: e.plan_phase_ended });
+  }
+
+  // v4: the compaction anchor on the model's view (after the clean slate); logged once per summary
+  function anchorView(sid, msgs) {
+    const s = peek(sid);
+    if (!s) return;
+    const r = core.anchorView(s, msgs);
+    if (!r) return;
+    msgs.splice(0, msgs.length, ...r.msgs);
+    const rc = rec(sid);
+    if (r.summary && rc.anchorLogged !== r.summary) { rc.anchorLogged = r.summary; log({ event: "anchor-shown", session: sid, summary: r.summary, task: s.anchor && s.anchor.task, ...r.added }); }
+  }
+
   // focus mode: the session's first user message, for the task context (the stored session is the authority; the
   // messages seen in this process are the fallback)
   async function firstRequest(sid) {
@@ -365,7 +546,7 @@ export const TaskDriver = async (input, options = {}) => {
         const list = (res && (res.data || res)) || [];
         if (Array.isArray(list)) {
           const first = list.find((m) => m && m.info && m.info.role === "user" && !(m.parts || []).some((x) => x && x.type === "compaction"));
-          const text = first && userText(first.parts);
+          const text = first && userText(first.parts, typed);
           if (text) return text;
         }
       }
@@ -411,10 +592,32 @@ export const TaskDriver = async (input, options = {}) => {
     }
     return [];
   }
-  if (focus && features.file_map) {
-    hooks["tool.execute.after"] = async (inp) => guard("tool.after", () => {
+  // v4.2: a plan-first session's planning phase ends at its first file change (a file tool, or bash with git showing a
+  // change since the work began)
+  function phaseAfterTool(sid, tool) {
+    if (!askMode) return;
+    const s = peek(sid);
+    if (!s) return;
+    let dirty = notePhase(sid, s);
+    if (core.planPhase(s) === "planning") {
+      let changed = FILE_TOOLS.has(tool);
+      if (!changed && tool === "bash") { const f = gitFiles(s.git || gitStart); changed = Array.isArray(f) && f.length > 0; }
+      if (changed && endPhase(sid, s, "changed")) dirty = true;
+    }
+    if (dirty) save(sid);
+  }
+  const filingNotes = new Map();   // v4.2.1: call id -> the line shown after a malformed filing call's own error
+  if (focus && (features.file_map || askMode || features.file_first)) {
+    hooks["tool.execute.after"] = async (inp, out) => guard("tool.after", () => {
       const sid = inp && inp.sessionID;
       if (!sid || rec(sid).child) return;
+      if (filingNotes.has(inp.callID)) {      // opencode's own error (the stand-in's output) stays first
+        const note = filingNotes.get(inp.callID); filingNotes.delete(inp.callID);
+        if (out && typeof out.output === "string") out.output = `${out.output}\n\n${note}`;
+      }
+      if (!features.file_map && !askMode) return;
+      phaseAfterTool(sid, inp.tool);
+      if (!features.file_map) return;
       const found = filesOfTool(inp.tool, inp.args).map(([k, p]) => [k, relPath(p)]).filter(([, p]) => p);
       if (!found.length) return;
       const s = peek(sid);
@@ -430,11 +633,93 @@ export const TaskDriver = async (input, options = {}) => {
     });
   }
   const takePending = (sid) => { const l = pending.get(sid) || []; pending.delete(sid); return l; };
-
-  const focusHooks = focus ? { firstRequest, gitFiles: (s) => gitFiles(s.git || gitStart), gitStart: () => gitStart, features, takePending } : null;
+  const focusHooks = focus ? { firstRequest, gitFiles: (s) => gitFiles(s.git || gitStart), gitStart: () => gitStart, features, takePending,
+                                seeMain, filed: (sid, s) => endPhase(sid, s, "filed"), stepKey } : null;
   if (core.drivesTasks(mode)) hooks.tool = tools({ stateFor, save, log, opts, focusHooks });
+
+  // v4.2.1 (fileFirst): opencode 1.18.34 runs this right before a tool's execute, inside it (session/tools.ts: trigger
+  // "tool.execute.before" with ({tool, sessionID, callID}, {args}), then execute), with no way to skip the call but to
+  // throw; the thrown message becomes the call's error, which the model reads as its result. Only the refusal is thrown:
+  // everything else runs under guard(). Sub-agent sessions are never refused. opencode's `invalid` stand-in for a malformed
+  // call names the tool meant in its args ({tool, error}): a malformed file_tasks / add_task runs (the model sees its own
+  // parse error, then how to file: tool.execute.after) and counts as a failed filing; a malformed call of another tool is
+  // refused as that tool. The 3rd refusal / failed filing also cancels the started list (event list-cancelled): from the
+  // next step on the session is in the no-list state (no block, the one-line tool texts, start_task_list declines).
+  if (focus && (features.file_first || features.choice_gate) && hooks.tool) {
+    hooks["tool.execute.before"] = async (inp, out) => {
+      const sid = inp && inp.sessionID;
+      if (!sid || rec(sid).child) return;
+      let verdict = null;
+      guard("tool.before", () => {
+        const s = peek(sid);
+        if (!s) return;
+        const at = { step: stepKey(sid), args: out && out.args };
+        verdict = (features.choice_gate ? core.choiceGate(s, inp.tool, at) || core.todoFirstGate(s, inp.tool, at) : null)
+          || core.fileFirstGate(s, inp.tool, at);   // v4.3-1: the choice first, then (single) the todo list first
+        if (!verdict) return;
+        if (verdict.pass) { save(sid); log({ session: sid, ...verdict.event }); verdict = null; return; }   // the first todowrite: it runs
+        const r = verdict.failed || verdict;
+        save(sid);
+        log({ session: sid, ...r.event });
+        if (r.cancel) log({ session: sid, ...r.cancel });
+        if (verdict.decided) log({ session: sid, ...verdict.decided });
+        if (verdict.done) log({ session: sid, ...verdict.done });
+        if (verdict.failed && inp.callID) filingNotes.set(inp.callID, verdict.failed.note);
+      });
+      if (verdict && verdict.block) throw new Error(verdict.block);
+    };
+  }
+
+  // v4.2 (leanTools): opencode 1.18.34 calls this for every tool on every step, before the step's other hooks, with only
+  // the tool's id. Until the session has started a task list the task tools get one-line descriptions (the full ones are
+  // what they are registered with). The session: the one main session this process has seen (`opencode run` serves one);
+  // with more than one, which one this step is for is unknown, so the short texts (the task context carries the rules).
+  if (focus && features.lean_tools && hooks.tool) {
+    let ambiguous = false;
+    const leanText = (id) => (features.choice_gate && LEAN_CHOICE[id]) || LEAN[id];   // v4.3-1: the list is started with start_multi_task
+    hooks["tool.definition"] = async (inp, out) => guard("tool.definition", () => {
+      const id = inp && inp.toolID;
+      if (!out || !Object.prototype.hasOwnProperty.call(LEAN, id) || !hooks.tool[id]) return;
+      if (mains.size > 1) {
+        if (!ambiguous) { ambiguous = true; log({ event: "lean-tools-ambiguous", sessions: mains.size }); }
+        out.description = leanText(id);
+        return;
+      }
+      const sid = mains.size === 1 ? mains.values().next().value : null;
+      const s = sid ? peek(sid) : null;
+      if (s && core.listStarted(s)) return;   // started: the registered (full) description
+      out.description = leanText(id);
+    });
+  }
   return hooks;
 };
+
+// v4.2.2 (finalReport): finish_task's description and the two prose fields it takes (give_up_task takes both too)
+const FINISH_REPORT = "Mark a task done. The next task then starts in a fresh conversation that shows the task list with each finished task's handoff, so put in the handoff what the remaining tasks need from this one. Put what the user should read about this task at the end in the report: the remaining tasks do not see it, and every task's report is shown again for the final summary once all tasks are closed. Returns the next task.";
+const HANDOFF_REPORT = "For the remaining tasks, focused and terse: what you changed (the files and functions that matter for them, and how they connect), gotchas they need to know, and problems you found in the existing code and fixed. What was verified, how to test it and how the request's constraints were kept go in the report, not here.";
+const REPORT_ARG = "For the user, who reads it at the end: what this task changed, as the user will see it, what was verified and how, how to test it, and how the request's constraints were kept. It is kept outside the conversation and not shown to the remaining tasks; once every task is closed, every task's report is shown for the final summary. If this task changed something an earlier task's report describes, say so here.";
+
+// v4.2 (leanTools): the task tools' descriptions until a task list is started (the parameters are never changed)
+const LEAN_CHOICE = Object.freeze({ file_tasks: "File the tasks for a task list started with start_multi_task. Returns the first task." });
+const LEAN = Object.freeze({
+  file_tasks: "File the tasks for a task list started with start_task_list. Returns the first task.",
+  add_task: "Add one more task to the task list.",
+  task_note: "Record a note for a task.",
+  finish_task: "Mark a task done.",
+  give_up_task: "Mark a task as one that cannot be done, with the reason.",
+  list_tasks: "Show the task list.",
+});
+
+// task_note's description. v4.2: doneNotes -- notes are for progress while working, the completion summary goes in
+// finish_task's handoff; notesAnyTask -- a note can go on a later task. Both off: 0.4.1's text.
+function noteDescription(done, any, report = false) {
+  const head = done
+    ? "Record a progress note for a task while working: a finding, what you changed, what is left."
+    : "Record a finding or a progress note for a task: what you found, what you changed, what is left.";
+  return [head, "Notes are kept with the task list outside the conversation, so they are still there if the conversation is summarized.",
+    ...(any ? ["A note can go on any task, including a later one: something learned now that a later task will need; it shows when that task starts."] : []),
+    ...(done ? [`A note does not finish a task: when a task is finished, call finish_task, and put the completion summary in its handoff${report ? " and report" : ""}.`] : [])].join(" ");
+}
 
 // Tool argument schemas are plain JSON Schema: opencode 1.18 accepts them for plugin tools (every listed top-level
 // property is required and nothing is validated, so core.js validates). No zod import keeps this a single
@@ -448,9 +733,10 @@ function tools({ stateFor, save, log, opts, focusHooks }) {
   const run = (ctx, fn) => {
     const sid = ctx && ctx.sessionID;
     if (!sid) return "Error: no session";
+    if (focus) focusHooks.seeMain(sid);
     const s = stateFor(sid);
     const curBefore = focus ? (core.currentTask(s) || { id: 0 }).id : 0;
-    const filedBefore = s.tasks.length > 0;   // filing starts task 1 in the conversation it was filed in: no boundary
+    const filedBefore = s.tasks.some((t) => !t.implicit);   // filing starts task 1 in the conversation it was filed in: no boundary (v4: nor over the request as task 1)
     let r;
     try { r = fn(s); } catch (e) { log({ event: "error", session: sid, error: String(e && e.stack || e).slice(0, 800) }); return "Error: " + String(e && e.message || e); }
     let b = null;
@@ -459,34 +745,82 @@ function tools({ stateFor, save, log, opts, focusHooks }) {
     }
     save(sid);
     if (r.event) log({ session: sid, ...r.event });
+    for (const e of r.also || []) log({ session: sid, ...e });   // v4.2.1: a failed filing (and the cancellation it made)
     if (b) log({ event: "boundary", session: sid, n: b.n, task: b.task, by: "tool" });
     return r.output;
   };
   const str = (description) => ({ type: "string", description });
   const id = { type: "integer", description: "The task's number in the task list." };
-  const handoff = str(focus && focusHooks.features.file_map
-    ? "Where things are and what you changed, focused and terse: the files and functions that matter for the remaining tasks, how they connect, and any gotchas. No test-status report (the task list tracks status). Write \"none\" if nothing."
-    : "What the remaining tasks need to know from this one, focused and terse: files, functions or helpers you added or changed that they may use, commands that run the relevant tests, cautions. Write \"none\" if nothing.");
+  // v4.2.2 (finalReport): the handoff is what the remaining tasks need; what the user reads at the end goes in the report
+  const reporting = focus && !!focusHooks.features.final_report;
+  const handoff = str(reporting ? HANDOFF_REPORT : focus && focusHooks.features.file_map
+    ? "Where things are and what you changed, focused and terse: the files and functions that matter for the remaining tasks, how they connect, and any gotchas. No test-status report (the task list tracks status)."
+    : "What the remaining tasks need to know from this one, focused and terse: files, functions or helpers you added or changed that they may use, commands that run the relevant tests, cautions.");
+  const report = str(REPORT_ARG);
+  const words = focus && !!focusHooks.features.request_words;   // v4: the request's own words (Kyle 11-25)
+  const notes = focus && !!focusHooks.features.planner_notes;    // v4.1: an optional notes field per filed task (Kyle 11-25)
+  // v4.2.1 (taskWording): the request's items are tasks (bugs, features, questions), not only problems
+  const tw = focus && !!focusHooks.features.task_wording;
+  const W = (problemText, taskText) => (tw ? taskText : problemText);
   const item = {
     type: "object",
     properties: {
-      title: str("A short name for the problem."),
-      details: str(focus
+      title: str(W("A short name for the problem.", "A short name for the task.")),
+      details: str(words ? W("The request's own words about this problem.", "The request's own words about this task.") : focus
         ? "Everything from the request that matters for this problem, written out in full: symptoms, exact error messages and quoted text, expected behaviour, constraints, where to look, and which other task's change it depends on, if any."
         : "Everything from the request that matters for this problem, written out in full: symptoms, exact error messages and quoted text, expected behaviour, constraints, where to look."),
+      ...(notes ? { notes: str(W("Optional. What you saw in the code for this problem: the files, functions and constraints that matter. Only what you saw in the code.",
+        "Optional. What you saw in the code for this task: the files, functions and constraints that matter. Only what you saw in the code.")) } : {}),
     },
-    required: ["title", "details"],
+    required: ["title", "details"],   // notes (v4.1) stays optional
   };
+  const NOTES_SENTENCE = notes ? " A task can also carry notes on what you saw in the code for it." : "";
   const fileArgs = (args) => args && args.tasks;
+  // v4.2.1 (fileFirst): a file_tasks / add_task error while the list is started and nothing is filed is a failed filing:
+  // the error stays, how to file (or, at the cancelling one, the no-list line) follows it
+  const filing = (s, r, tool, sid) => {
+    if (!focus || !focusHooks.features.file_first || !String(r.output).startsWith("Error")) return r;
+    const f = core.fileFirstFailed(s, tool, "error", { step: focusHooks.stepKey(sid) });
+    return f ? { ...r, output: `${r.output}\n\n${f.note}`, also: [f.event, ...(f.cancel ? [f.cancel] : [])] } : r;
+  };
+  // v4.2 (startGate): the one tool shown with its full text before any list; its result is the planning instructions
+  // v4.3-1 (choiceGate): the two start tools in place of start_task_list; their descriptions are the v4.3 start-choice
+  // trial's, verbatim. start_multi_task = start_task_list (its result, the started list); start_single_task = no list.
+  const choosing = focus && !!focusHooks.features.start_gate && !!focusHooks.features.choice_gate;
+  const choice = (which) => async (_args, ctx) => run(ctx, (s) => core.startChoice(s, which, { step: ctx && ctx.sessionID ? focusHooks.stepKey(ctx.sessionID) : undefined }));
+  const start = choosing ? {
+    start_multi_task: {
+      description: "Call this before you start working when the user's request is multiple discrete tasks that can be split up and worked on sequentially.",
+      args: {},
+      execute: choice("multi"),
+    },
+    start_single_task: {
+      description: "Call this before you start working when the user's request is one task (even if it may have many sub-tasks as you work towards completion).",
+      args: {},
+      execute: choice("single"),
+    },
+  } : focus && !!focusHooks.features.start_gate ? {
+    start_task_list: {
+      description: W("Start a task list for a request that contains more than one separate problem. Call it before you start working; it returns how to file the tasks.",
+        "Start a task list for a request that contains more than one separate task. Call it before you start working; it returns how to file the tasks."),
+      args: {},
+      execute: async (_args, ctx) => run(ctx, (s) => core.startTaskList(s)),
+    },
+  } : {};
   return {
+    ...start,
     file_tasks: {
-      description: focus
-        ? "Split the user's request into separate tasks, one per problem, and keep them in a task list outside the conversation. Call it before starting work when the request contains more than one separate problem. Write each task completely: every detail from the request that matters for it (symptoms, exact error text and quotes, expected behaviour, constraints, where to look), so it can be done from its own text alone. List the tasks so that a task comes after any task it depends on. Returns the first task."
+      description: words && tw
+        ? `Split the user's request into separate tasks, one for each separate task in the request, and keep them in a task list outside the conversation. Call it before starting work when the request contains more than one separate task. For each task, give a short title and the request's own words about that task.${NOTES_SENTENCE} List the tasks so that a task comes after any task it depends on. Returns the first task.`
+        : words
+        ? `Split the user's request into separate tasks, one per problem, and keep them in a task list outside the conversation. Call it before starting work when the request contains more than one separate problem. For each task, give a short title and the request's own words about that problem.${NOTES_SENTENCE} List the tasks so that a task comes after any task it depends on. Returns the first task.`
+        : focus
+        ? `Split the user's request into separate tasks, one per problem, and keep them in a task list outside the conversation. Call it before starting work when the request contains more than one separate problem. Write each task completely: every detail from the request that matters for it (symptoms, exact error text and quotes, expected behaviour, constraints, where to look), so it can be done from its own text alone.${NOTES_SENTENCE} List the tasks so that a task comes after any task it depends on. Returns the first task.`
         : "Split the user's request into separate tasks, one per problem, and keep them in a task list outside the conversation. Call it before starting work when the request contains more than one separate problem. Write each task completely: every detail from the request that matters for it (symptoms, exact error text and quotes, expected behaviour, constraints, where to look), so it can be done from its own text alone. Returns the first task.",
       args: {
         tasks: {
           type: "array",
-          description: "One entry per separate problem, in the order to work on them.",
+          description: W("One entry per separate problem, in the order to work on them.", "One entry per separate task, in the order to work on them."),
           items: item,
         },
       },
@@ -495,33 +829,57 @@ function tools({ stateFor, save, log, opts, focusHooks }) {
           const sid = ctx && ctx.sessionID;
           const known = sid ? stateFor(sid) : null;
           const at = {};
-          if (known && !known.tasks.length) {     // about to file: the request and the git snapshot go with the list
+          if (known && !known.tasks.some((t) => !t.implicit)) {     // about to file (v4: over the request as task 1): the request and the git snapshot go with the list
             at.request = await focusHooks.firstRequest(sid);
             at.git = focusHooks.gitStart();
             at.files = focusHooks.gitFiles({ git: at.git });
           }
           return run(ctx, (s) => {
             const r = core.fileTasks(s, fileArgs(args), at);
-            if (!String(r.output).startsWith("Error")) for (const [k, p] of focusHooks.takePending(sid)) core.noteFile(s, k, p);   // reads before filing: task 1's
-            return r;
+            if (!String(r.output).startsWith("Error")) {
+              for (const [k, p] of focusHooks.takePending(sid)) core.noteFile(s, k, p);   // reads before filing: task 1's
+              focusHooks.filed(sid, s);                                                    // v4.2: a plan-first planning phase ends
+            }
+            return filing(s, r, "file_tasks", sid);
           });
         }
         : async (args, ctx) => run(ctx, (s) => core.fileTasks(s, fileArgs(args))),
     },
     add_task: {
-      description: "Add one more task to the task list, for a separate problem found while working. Write it as completely as file_tasks asks.",
+      description: words
+        ? W("Add one more task to the task list, for a separate problem found while working.", "Add one more task to the task list, for a separate task found while working.")
+        : W("Add one more task to the task list, for a separate problem found while working. Write it as completely as file_tasks asks.",
+          "Add one more task to the task list, for a separate task found while working. Write it as completely as file_tasks asks."),
       args: {
-        title: str("A short name for the problem."),
-        details: str("Everything that matters for this problem, written out in full."),
+        title: str(W("A short name for the problem.", "A short name for the task.")),
+        details: str(words ? W("What the problem is.", "What the task is.") : W("Everything that matters for this problem, written out in full.", "Everything that matters for this task, written out in full.")),
       },
-      execute: async (args, ctx) => run(ctx, (s) => core.addTask(s, args)),
+      execute: async (args, ctx) => {
+        const sid = ctx && ctx.sessionID;
+        const at = {};
+        if (focus && sid) {                        // v4: the request (task 1) becomes a filed task: the git snapshot goes with it
+          const known = stateFor(sid), cur = core.currentTask(known);
+          if (cur && cur.implicit && !known.tasks.some((t) => !t.implicit)) { at.git = focusHooks.gitStart(); at.files = focusHooks.gitFiles({ git: at.git }); }
+        }
+        return run(ctx, (s) => {
+          const r = core.addTask(s, args, at);
+          if (focus && !String(r.output).startsWith("Error")) focusHooks.filed(sid, s);   // v4.2: a plan-first window ends
+          return filing(s, r, "add_task", sid);
+        });
+      },
     },
     task_note: {
-      description: "Record a finding or a progress note for a task: what you found, what you changed, what is left. Notes are kept with the task list outside the conversation, so they are still there if the conversation is summarized.",
+      description: noteDescription(focus && !!focusHooks.features.done_notes, focus && !!focusHooks.features.notes_any_task, focus && !!focusHooks.features.final_report),
       args: { id, text: str("The note.") },
       execute: async (args, ctx) => run(ctx, (s) => core.taskNote(s, args && args.id, args && args.text)),
     },
-    finish_task: focus
+    finish_task: reporting
+      ? {
+        description: FINISH_REPORT,
+        args: { id, handoff, report },
+        execute: async (args, ctx) => run(ctx, (s) => core.finishTask(s, args && args.id, undefined, opts, args && args.handoff, args && args.report)),
+      }
+      : focus
       ? {
         description: "Mark a task done. The next task then starts in a fresh conversation that shows the task list with each finished task's handoff, so put in the handoff what the remaining tasks need from this one. Returns the next task.",
         args: { id, handoff },
@@ -532,7 +890,13 @@ function tools({ stateFor, save, log, opts, focusHooks }) {
         args: { id, summary: str("Optional: a short note of what you changed. May be left empty.") },
         execute: async (args, ctx) => run(ctx, (s) => core.finishTask(s, args && args.id, args && args.summary, opts)),
       },
-    give_up_task: focus
+    give_up_task: reporting
+      ? {
+        description: "Mark a task as one that cannot be done, with the reason, a handoff for the remaining tasks and a report for the final summary. Returns the next task.",
+        args: { id, reason: str("Why it cannot be done."), handoff, report },
+        execute: async (args, ctx) => run(ctx, (s) => core.giveUpTask(s, args && args.id, args && args.reason, opts, args && args.handoff, args && args.report)),
+      }
+      : focus
       ? {
         description: "Mark a task as one that cannot be done, with the reason and a handoff for the remaining tasks. Returns the next task.",
         args: { id, reason: str("Why it cannot be done."), handoff },

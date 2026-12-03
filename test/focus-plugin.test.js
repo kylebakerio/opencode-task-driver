@@ -7,6 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 
+import { V4_OFF } from "./v4-off.mjs";   // 0.4.0: these checks pin 0.3.x focus; the v4 options off (test/v4-compat.test.js)
+
 const IMPLS = { src: "../src/plugin.js", dist: "../dist/opencode-task-driver.js" };
 const SID = "ses_focus1";
 const T = (n) => ({ title: `Problem ${n}`, details: `Details ${n}: ERR-${n}` });
@@ -30,7 +32,7 @@ async function make(impl, { opts = {}, directory = "/nonexistent-dir", messages 
   } };
   delete process.env.OPENCODE_TASK_DRIVER;
   const mod = await import(IMPLS[impl]);
-  const hooks = await mod.TaskDriver({ client, directory }, { dir, delivery: "prompt", ...opts });
+  const hooks = await mod.TaskDriver({ client, directory }, { dir, delivery: "prompt", ...V4_OFF, ...opts });
   return { hooks, dir, sent };
 }
 const ev = (type, properties) => ({ event: { type, properties } });
@@ -59,7 +61,8 @@ for (const impl of Object.keys(IMPLS)) {
     assert.deepEqual(Object.keys(hooks.tool.finish_task.args), ["id", "handoff"]);
     assert.deepEqual(Object.keys(hooks.tool.give_up_task.args), ["id", "reason", "handoff"]);
     // 0.3.1: the file map is on by default and the handoff asks for locations (0.3.0's wording: test/focus31-plugin.test.js, features off)
-    assert.equal(hooks.tool.finish_task.args.handoff.description, "Where things are and what you changed, focused and terse: the files and functions that matter for the remaining tasks, how they connect, and any gotchas. No test-status report (the task list tracks status). Write \"none\" if nothing.");
+    // 0.3.2: without 'Write "none" if nothing.' (test/focus32-plugin.test.js)
+    assert.equal(hooks.tool.finish_task.args.handoff.description, "Where things are and what you changed, focused and terse: the files and functions that matter for the remaining tasks, how they connect, and any gotchas. No test-status report (the task list tracks status).");
     assert.match(hooks.tool.file_tasks.description, /List the tasks so that a task comes after any task it depends on\./);
     assert.match(hooks.tool.file_tasks.args.tasks.items.properties.details.description, /which other task's change it depends on, if any\.$/);
     for (const t of Object.values(hooks.tool)) for (const v of Object.values(t.args)) assert.equal(typeof v.type, "string");

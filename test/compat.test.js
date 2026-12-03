@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runScript } from "./script.mjs";
+import { V4_OFF } from "./v4-off.mjs";   // 0.4.0: the v4 options off (test/v4-compat.test.js: then 0.3.2 exactly)
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OLD = path.join(HERE, "fixtures/opencode-task-driver-0.2.0.js");
@@ -39,7 +40,16 @@ for (const mode of ["tasks", "enforce"]) {
   }
 }
 
-// 0.3.1 added two focus features (file map, test rule), on by default. With both off, focus is 0.3.0's exactly.
+// 0.3.1 added two focus features (file map, test rule), on by default. With both off, focus is 0.3.0's exactly -- except
+// that 0.3.2 took 'Write "none" if nothing.' out of the handoff description (both variants, 0.3.0's included; Kyle
+// 11-25), so 0.3.0's record is compared with that one sentence taken out (and it must have been there to take out).
+const NONE_SENTENCE = ' Write "none" if nothing.';
+function withoutNone(v, n) {
+  if (typeof v === "string") { const parts = v.split(NONE_SENTENCE); n.count += parts.length - 1; return parts.join(""); }
+  if (Array.isArray(v)) return v.map((x) => withoutNone(x, n));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, withoutNone(x, n)]));
+  return v;
+}
 test("the 0.3.0 fixture is the 0.3.0 build (sha256 pinned)", () => {
   const sha = crypto.createHash("sha256").update(fs.readFileSync(V030)).digest("hex");
   assert.equal(sha, "19bc7959aa16e8b90d4d21bd01bae7f6eefbd12b24c35841545c69439594ec7a");
@@ -47,14 +57,16 @@ test("the 0.3.0 fixture is the 0.3.0 build (sha256 pinned)", () => {
 
 for (const delivery of ["prompt", "file"]) {
   for (const [impl, file] of Object.entries(NEW)) {
-    test(`[${impl}] focus with fileMap and testRule off (delivery ${delivery}) records exactly what 0.3.0 recorded`, async () => {
-      const old = await runScript(V030, "focus", delivery);
-      const cur = await runScript(file, "focus", delivery, { fileMap: false, testRule: false, requirementsCheck: false });
+    test(`[${impl}] focus with fileMap and testRule off (delivery ${delivery}) records exactly what 0.3.0 recorded, minus the "none" sentence`, async () => {
+      const n = { count: 0 };
+      const old = withoutNone(await runScript(V030, "focus", delivery), n);
+      assert.ok(n.count >= 2, `0.3.0 offered "none" in both handoff descriptions (${n.count} found)`);
+      const cur = await runScript(file, "focus", delivery, { fileMap: false, testRule: false, requirementsCheck: false, ...V4_OFF });
       assert.equal(cur.length, old.length);
       for (let i = 0; i < old.length; i++) assert.deepEqual(cur[i], old[i], `step ${i}: ${old[i][0]}`);
       assert.match(JSON.stringify(old.find(([k]) => k === "request: task 2")[1]), /task_context/);
       // and with the features on (the default), focus does differ: the file map and the test rule show up
-      const on = await runScript(file, "focus", delivery);
+      const on = await runScript(file, "focus", delivery, V4_OFF);   // 0.3.1's features on (the default), v4 off
       const ctx4 = JSON.stringify(on.find(([k]) => k === "request: task 4")[1]);
       assert.match(ctx4, /Files the earlier tasks looked at/); assert.match(ctx4, /src\/parse\.js: 1\*/);
       assert.match(ctx4, /run only the tests for that task/);

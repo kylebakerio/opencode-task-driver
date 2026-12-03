@@ -5,6 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { V4_OFF } from "./v4-off.mjs";   // 0.4.0: these checks pin 0.3.x focus; the v4 options off (test/v4-compat.test.js)
+
 const IMPLS = { src: "../src/plugin.js", dist: "../dist/opencode-task-driver.js" };
 const SID = "ses_map1";
 const T = (n) => ({ title: `Problem ${n}`, details: `Details ${n}` });
@@ -13,14 +15,15 @@ async function make(impl, opts = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "otd-map-"));
   delete process.env.OPENCODE_TASK_DRIVER;
   const mod = await import(IMPLS[impl]);
-  const hooks = await mod.TaskDriver({ client: { session: {} }, directory: W }, { dir, delivery: "file", ...opts });
+  const hooks = await mod.TaskDriver({ client: { session: {} }, directory: W }, { dir, delivery: "file", ...V4_OFF, ...opts });
   return { hooks, dir };
 }
 const ctx = (m = "msg_t") => ({ sessionID: SID, messageID: m, agent: "build" });
 const after = (hooks, tool, args, sid = SID) => hooks["tool.execute.after"]({ tool, sessionID: sid, callID: "c", args }, { title: "", output: "", metadata: {} });
 const stateOf = (dir) => JSON.parse(fs.readFileSync(path.join(dir, SID + ".json"), "utf8"));
 const events = (dir) => fs.readFileSync(path.join(dir, ".events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-const HANDOFF = "Where things are and what you changed, focused and terse: the files and functions that matter for the remaining tasks, how they connect, and any gotchas. No test-status report (the task list tracks status). Write \"none\" if nothing.";
+// 0.3.2: without 'Write "none" if nothing.' (test/focus32-plugin.test.js)
+const HANDOFF = "Where things are and what you changed, focused and terse: the files and functions that matter for the remaining tasks, how they connect, and any gotchas. No test-status report (the task list tracks status).";
 
 for (const impl of Object.keys(IMPLS)) {
   test(`[${impl}] 0.3.1 focus: features on by default; the handoff asks for locations, not test status`, async () => {

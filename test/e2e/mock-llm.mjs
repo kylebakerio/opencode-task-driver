@@ -4,7 +4,7 @@
 // Every request is logged; GET /__log returns the log.
 import http from "node:http";
 import crypto from "node:crypto";
-import { decide, decideEnforce, decideFocus, textOf } from "./scenario.mjs";
+import { decide, decideEnforce, decideFocus, decideV4, decideV4Multi, decideV41, decideV42, decideV42Multi, decideV421, decideV421Deadlock, decideV421Single, decideV421Malformed, decideV422, decideV431, textOf } from "./scenario.mjs";
 
 // what the task tools take, as opencode sent them to the model
 const argsOf = (body, name) => { const t = (body.tools || []).find((x) => x.function && x.function.name === name); return t ? t.function.parameters : undefined; };
@@ -16,9 +16,14 @@ const pluginContext = (msgs) => {
   const t = msgs.map((m) => textOf(m.content)).find((x) => /This session keeps a task list outside the conversation/.test(x));
   return t ? t.slice(t.indexOf("This session keeps a task list outside the conversation")).split("\n\n")[0] : null;
 };
+// v4: the checklist ask (the anchor's part of the summarizer's prompt), from its first line to the end of that message
+const anchorAsk = (msgs) => {
+  const t = msgs.map((m) => textOf(m.content)).find((x) => x.includes("Additional requirement for this summary"));
+  return t ? t.slice(t.indexOf("Additional requirement for this summary")) : null;
+};
 // what the model was shown besides the system prompt: role, text (or tool calls) of each message
-const digest = (msgs) => msgs.filter((m) => m.role !== "system").map((m) => {
-  const d = { role: m.role, text: textOf(m.content).slice(0, 400) };
+const digest = (msgs, n = 400) => msgs.filter((m) => m.role !== "system").map((m) => {
+  const d = { role: m.role, text: textOf(m.content).slice(0, n) };
   if (m.tool_calls) d.calls = m.tool_calls.map((c) => c.function.name + " " + c.function.arguments.slice(0, 200));
   return d;
 });
@@ -47,10 +52,16 @@ export function startMock(port, { scenario = "tasks", strict = false } = {}) {
       else if (!body.tools || !body.tools.length) {
         kind = "compaction";
         const input = msgs.map((m) => textOf(m.content)).join("\n");
-        reply = /covers only the current task \(task 2 of 3/.test(input)
-          ? { text: "## Summary\nTask 2: started on the cache expiry (cache.txt holds a placeholder).", ptok: 600 }
-          : { text: "## Summary\nWe filed three tasks and fixed config.txt (task 1); a note was recorded.", ptok: 600 };
-      } else { kind = "agent"; reply = scenario === "enforce" ? decideEnforce(body) : scenario.startsWith("focus") ? decideFocus(body, sysText, { edge: scenario === "focus-edge" }) : decide(body, sysText); }
+        // v4: asked for a checklist first, the scripted summarizer starts with one
+        const list = /start the summary with a section "## Task checklist"/.test(input)
+          ? (scenario === "v4" || scenario === "v4.2" ? "## Task checklist\n- [in progress] limit = 10 (config.txt now reads `limit = 10`)\n- [not started] the comment line above it\n\n" : "## Task checklist\n- [in progress] the current task\n\n") : "";
+        reply = scenario === "v4" || scenario === "v4.2"
+          ? { text: list + "## Objective\n- Raise the request limit in config.txt to 10 with a comment line above it.", ptok: 600 }
+          : /covers only the current task \(task 2 of 3/.test(input)
+          ? { text: list + "## Summary\nTask 2: started on the cache expiry (cache.txt holds a placeholder).", ptok: 600 }
+          : { text: list + "## Summary\nWe filed three tasks and fixed config.txt (task 1); a note was recorded.", ptok: 600 };
+      } else { kind = "agent"; reply = scenario === "enforce" ? decideEnforce(body) : scenario === "v4" ? decideV4(body) : scenario === "v4-multi" ? decideV4Multi(body, sysText) : scenario === "v4.1" ? decideV41(body, sysText) : scenario === "v4.2" ? decideV42(body) : scenario === "v4.2-multi" ? decideV42Multi(body, sysText) : scenario === "v4.2.1" ? decideV421(body, sysText) : scenario === "v4.2.1-deadlock" ? decideV421Deadlock(body, sysText) : scenario === "v4.2.1-single" ? decideV421Single(body, sysText) : scenario === "v4.2.1-malformed" ? decideV421Malformed(body, sysText) : scenario === "v4.2.2" ? decideV422(body, sysText) : scenario.startsWith("v4.3-2") ? decideV431(body, sysText, scenario.replace("v4.3-2", "v4.3-1")) : scenario.startsWith("v4.3-1") ? decideV431(body, sysText, scenario) : scenario.startsWith("focus") ? decideFocus(body, sysText, { edge: scenario === "focus-edge" }) : decide(body, sysText); }
+      const v4 = scenario.startsWith("v4"), viewed = scenario.startsWith("focus") || v4;
       const last = msgs[msgs.length - 1] || {};
       log.push({
         i: log.length, kind, system_sha: crypto.createHash("sha256").update(JSON.stringify(system)).digest("hex").slice(0, 12),
@@ -60,11 +71,13 @@ export function startMock(port, { scenario = "tasks", strict = false } = {}) {
         todowrite_tool: kind === "agent" ? (body.tools || []).some((t) => t.function && t.function.name === "todowrite") : undefined,
         compaction_has_tasklist: kind === "compaction" ? msgs.some((m) => /keeps a task list outside the conversation/.test(textOf(m.content))) : undefined,
         compaction_text: kind === "compaction" ? pluginContext(msgs) : undefined,
-        compaction_input: kind === "compaction" && scenario.startsWith("focus") ? msgs.map((m) => textOf(m.content)).join("\n") : undefined,
-        view: kind === "agent" && scenario.startsWith("focus") ? digest(msgs) : undefined,
+        compaction_input: kind === "compaction" && viewed ? msgs.map((m) => textOf(m.content)).join("\n") : undefined,
+        anchor_ask: kind === "compaction" && v4 ? anchorAsk(msgs) : undefined,
+        view: kind === "agent" && viewed ? digest(msgs, v4 ? 4000 : 400) : undefined,
         plugin_block: kind === "agent" ? pluginBlock(sysText) : undefined,
+        tool_descs: kind === "agent" ? Object.fromEntries((body.tools || []).filter((t) => t.function).map((t) => [t.function.name, t.function.description])) : undefined,
         task_args: kind === "agent" && argsOf(body, "file_tasks") ? { file_tasks: argsOf(body, "file_tasks"), add_task: argsOf(body, "add_task"), finish_task: argsOf(body, "finish_task") } : undefined,
-        reply: reply.tool ? { tool: reply.tool, args: reply.args } : { text: reply.text },
+        reply: reply.tool ? { tool: reply.tool, args: reply.args, ...(reply.raw != null ? { raw: reply.raw } : {}), ...(reply.calls ? { calls: reply.calls.map((c) => c.tool) } : {}) } : { text: reply.text },
       });
       send(res, body, reply, log.length);
     });
@@ -83,7 +96,10 @@ function send(res, body, item, n) {
   const usage = { prompt_tokens: pt, completion_tokens: 40, total_tokens: pt + 40 };
   let delta, finish;
   if (item.tool) {
-    delta = { role: "assistant", content: null, tool_calls: [{ index: 0, id: `call_${n}`, type: "function", function: { name: item.tool, arguments: JSON.stringify(item.args || {}) } }] };
+    // v4.2.1: `calls` -- several tool calls in one response (made in parallel); `raw` -- the arguments exactly as written
+    // (a malformed call: not JSON)
+    const list = item.calls || [item];
+    delta = { role: "assistant", content: null, tool_calls: list.map((c, i) => ({ index: i, id: `call_${n}_${i}`, type: "function", function: { name: c.tool, arguments: c.raw != null ? c.raw : JSON.stringify(c.args || {}) } })) };
     finish = "tool_calls";
   } else { delta = { role: "assistant", content: item.text || "" }; finish = "stop"; }
   if (!body.stream) return json(res, 200, { id, object: "chat.completion", created: now, model: body.model, choices: [{ index: 0, message: delta, finish_reason: finish }], usage });

@@ -5,11 +5,22 @@ An [opencode](https://opencode.ai) plugin for requests that hold several separat
 tasks one at a time: the current task is shown in full on every step, a follow-up goes out when the agent stops with a
 task still open, and one full test run closes the session.
 
-A request with a single problem is left alone: no tools are called and no follow-ups are sent.
+Since 0.4.0 every `focus` session is a task list, whatever it holds: a single long issue, a greenfield project or a
+research question is task 1 on its own (no tool call needed), each later message the user sends is a new task, every
+task keeps a short step list in opencode's todo list, and the compaction handling (a checklist of the current task for
+the summarizer; after the summary, the task's own words, its step list and a line asking to bring the todo list in line
+with the checklist) is always on. See [Every session is a task list (0.4.0)](#every-session-is-a-task-list-040).
+
+Since 0.4.3 the agent first chooses how to work a request: `start_multi_task` for several separate tasks (filed as a
+task list before anything else runs) or `start_single_task` for one, which it works with a todo list. See
+[The start choice (0.4.3)](#the-start-choice-043).
 
 - One JavaScript file, no dependencies.
+- Tested together with a system prompt, v1.3, which this repo ships with the small plugin that puts it in place of
+  opencode's own instructions. See [The system prompt it was tested with](#the-system-prompt-it-was-tested-with-v13).
 - Modes: `focus` (default), `tasks`, `enforce` and `off`. See [Modes](#modes).
 - Tested with opencode 1.18.34 on Linux. See [Compatibility](#compatibility).
+- How it did, with charts and caveats: [Results](#results).
 
 ## Quick start
 
@@ -29,6 +40,58 @@ Given one request that bundles several separate bugs or changes, a coding agent 
 never reads the code behind the others. The plugin turns a multi-problem request into a sequence of single-problem
 steps, without changing what the user types: each task is written out in full from the request, handed to the agent on
 its own, and followed up until it is finished, given up, or set aside.
+
+## Results
+
+The results below are for the driver together with the v1.3 system prompt in this release, not for either one alone.
+
+On a set of 46 coding problems in real projects (mostly bugs to fix, one request each), task driver 0.4.3-2 with the v1.3 system
+prompt solved more problems on the first attempt than plain opencode on all three models that have run the whole set. On
+multi-bug sessions (several bugs in one request), 6 of 8 paired first attempts were solved with the driver, and 1 of 8
+without it. The differences are not statistically significant for any single model, and on the two models still being
+tested the driver row is behind so far. Details and caveats follow.
+
+![Problems solved on the first attempt, with and without the driver](docs/images/driver-vs-plain-official.svg)
+
+| Model (engine) | driver + v1.3 prompt | plain opencode | solved only with / only without | sign test p | hours, driver / plain |
+|---|---|---|---|---|---|
+| Qwen3.8 Flash-Next IQ3_KS (Avalon) | 44/46 (86-99%) | 39/46 (72-92%) | 6 / 1 | 0.125 | 2.35x |
+| Qwen3.8-27B MQ4 (hipfire) | 36/46 (64-88%) | 31/46 (53-79%) | 10 / 5 | 0.30 | 1.47x |
+| Inkling 2 Mini UD-Q3_K_XL (PolyStrata, 131k, reasoning effort 0.4) | 34/46 (60-84%) | 30/46 (51-77%) | 8 / 4 | 0.39 | 0.87x |
+| Ternary Bonsai 2.5 27B (partial: 21 of 46 so far) | 10/21 (28-68%) | 12/21 (37-76%) | 2 / 4 | 0.69 | 1.57x |
+| GLM-5.3-Flash (Maya) (partial: 7 of 46 so far) | 4/7 (25-84%) | 6/7 (49-97%) | 1 / 3 | 0.63 | 1.90x |
+
+Percentages in brackets are 95% intervals (Wilson).
+
+![Driver vs plain opencode on multi-bug sessions](docs/images/driver-vs-plain-composites.svg)
+
+![For reference: Claude on the same problems](docs/images/claude-reference.svg)
+
+**Caveats**
+
+- **One attempt per problem per arm.** n is 46 for each complete row and 8 for the multi-bug sessions, so the intervals
+  are wide and overlap.
+- **No single-model difference is significant.** Paired sign tests on the problems where the two arms differ: p = 0.125
+  (Flash-Next), 0.30 (Qwen3.8-27B), 0.39 (Inkling 2 Mini). The multi-bug sessions: 5 solved only with the driver, none only
+  without, p = 0.06.
+- **A second attempt scores lower so far.** With the driver, Qwen3.8 Flash-Next solved 11 of 14 problems on its second
+  attempt against 14 of 14 on its first attempt at the same problems (as of 2026-12-02; the second attempts are still
+  running). Part of the first-attempt lead may be luck.
+- **The driver and the prompt changed together.** The plain arm is stock opencode: its own system prompt, no plugins.
+- **Hardware and engine differ by row.** Driver and plain ran on the same setup within a row (Flash-Next and Qwen3.8-27B
+  each on one AMD RX 7900 XTX; Inkling 2 Mini on an NVIDIA card held to 8 GB), so compare within a row, not across rows.
+- **It costs time.** The driver arm took 2.35x plain's hours on Flash-Next, 1.47x on Qwen3.8-27B and 1.57x and 1.90x on
+  the partial rows, with 1.3-2.0x the output tokens; on Inkling 2 Mini it took 0.87x the hours.
+- **Claude is for reference only.** Claude Sonnet 5.5 (medium effort) solved 33 of the 45 problems it also ran (59-84%),
+  and Claude Opus 5.5 (high effort) 30 of the 34 it ran (73-95%): its first attempt per problem, in runs from September
+  and October 2026, with Claude Code as the agent. The local rows in that chart are restricted to the same problems.
+
+More detail: [A task-list plugin for opencode](https://lab.kylebaker.io/blog/opencode-task-driver-plugin),
+[Re-inserting the task after compaction](https://lab.kylebaker.io/blog/two-fixes-for-compaction),
+[Multi-bug sessions and compaction](https://lab.kylebaker.io/blog/composite-tasks-and-compaction),
+[A bug inside a multi-bug session](https://lab.kylebaker.io/blog/composite-versus-single-bugs),
+[The best setup for an 8 GB laptop](https://lab.kylebaker.io/blog/best-setup-8gb-laptop) and
+[Local models against Claude on real bugs](https://lab.kylebaker.io/blog/local-vs-cloud-on-real-bugs).
 
 ## Modes
 
@@ -63,6 +126,33 @@ from a project's `.opencode/plugin/` (`plugins/` works too). Options cannot be p
 
 `opencode run --pure` skips every external plugin, this one included.
 
+## The system prompt it was tested with (v1.3)
+
+0.4.3-2 was measured together with a replacement for opencode's own general instructions: `prompts/v1-3.md`, put in
+place by `prompts/system-prompt.js`. Results for 0.4.3-2 are for the driver together with this prompt; the two changed
+together, so they cannot be told apart in those numbers.
+
+- `prompts/system-prompt.js` replaces only the first part of opencode's system message, its own instructions (the text
+  that starts "You are opencode, ..."), with the file's text, used exactly as it is. The lines about the model and the
+  environment, your project's `AGENTS.md` and the skills list stay as opencode writes them, in the one system message.
+  The title writer, the summarizer and other agents with their own prompt are left alone.
+- The prompt asks the agent to work without asking until the work is done, to find and read the code involved before
+  changing it, to run the tests that cover a change, and to end with a short report. Its *Questions* section is the
+  part to change if you want the agent to ask questions as it goes.
+- opencode's `instructions` setting adds text after opencode's own instructions instead of replacing them, so it is not
+  the same setup.
+
+To use both, name them in `opencode.json`, the prompt plugin first (both files are also attached to the release):
+
+```json
+{
+  "plugin": [
+    ["file:///path/to/opencode-task-driver/prompts/system-prompt.js", { "file": "/path/to/opencode-task-driver/prompts/v1-3.md" }],
+    ["file:///path/to/opencode-task-driver/dist/opencode-task-driver.js", { "mode": "focus" }]
+  ]
+}
+```
+
 ## Configuration
 
 All options are optional.
@@ -78,9 +168,29 @@ All options are optional.
 | `fileMap` | `true` | `focus` only: record the files each task read and changed and show them to the tasks after it; the handoff asks for locations |
 | `testRule` | `true` | `focus` only: the work rules say to run only the task's tests while working and the full suite (and any build or lint) once, at the end |
 | `requirementsCheck` | `true` | `focus` only: the closing request also asks to re-read the request and check each stated requirement and example against the changes |
+| `implicitTasks` | `true` | `focus` only (0.4.0): the request is task 1 when nothing is filed, and each new user message a new task |
+| `compactionAnchor` | `true` | `focus` only (0.4.0): the compaction handling, scoped to the current task |
+| `stepLists` | `true` | `focus` only (0.4.0): a step list per task in the todo list; one follow-up for open steps of a request that was not split |
+| `requestWords` | `true` | `focus` only (0.4.0): the filing texts ask for each task's title and the request's own words about it |
+| `continueTexts` | `[]` | `focus` only (0.4.0): messages that continue the current task instead of starting a new one (an outside driver's "continue" turns) |
+| `plannerNotes` | `true` | `focus` only (0.4.1): `file_tasks` takes optional notes per task on what the model saw in the code, shown labelled in that task's context only |
+| `doneNotes` | `true` | `focus` only (0.4.2): a `task_note` result ends with the task's status (open: `finish_task`'s handoff is where the completion summary goes); notes are shown as progress notes under the task's status |
+| `notesAnyTask` | `true` | `focus` only (0.4.2): `task_note` says a note can go on any task, a later one too (it shows when that task starts) |
+| `startGate` | `true` | `focus` only (0.4.2): before any task list the system prompt gets one line (call `start_task_list` for more than one separate problem); the planning instructions are that tool's result |
+| `leanTools` | `true` | `focus` only (0.4.2): one-line task-tool descriptions until a task list is started (`tool.definition`) |
+| `interactiveAnswers` | `true` | `focus` only (0.4.2): follows the session's interaction mode from a shared in-process key; inert without it |
+| `typedFirstMessage` | `true` | `focus` only (0.4.2): the request kept for the task context is the text the user typed (no synthetic parts) |
+| `taskWording` | `true` | `focus` only (0.4.2-2): the request's items are called tasks (bugs, features, questions) in the line before a list, `start_task_list`'s instructions and the tool texts |
+| `fileFirst` | `true` | `focus` only (0.4.2-2): between starting a list and filing it, every other tool call is refused with how to file; the 3rd refusal, or the 3rd failed filing, drops the list and the request is worked in one piece |
+| `finalReport` | `true` | `focus` only (0.4.2-3): `finish_task` and `give_up_task` take a `report` for the user beside the handoff; reports are shown to no later task, and the final summary is built from them |
+| `choiceGate` | `true` | `focus` only (0.4.3-1): before any list, the agent must call `start_multi_task` or `start_single_task`; see [The start choice](#the-start-choice-043) |
+| `singleTodoFirst` | `true` | `focus` only (0.4.3-1): after `start_single_task`, other tool calls wait for a first todo list (`todowrite`); the 3rd refusal goes on without one |
+| `singleTodoEndCheck` | `true` | `focus` only (0.4.3-1): a stop on a one-task request with open todo items gets a follow-up naming them, at most 2 per session |
+| `choiceOneTask` | `true` | `focus` only (0.4.3-2): the choice line adds "Several symptoms of one bug, the steps of one change, and investigating then fixing one problem are each one task." |
 
 Fixed limits: 40 tasks per session; longer text is clipped at 200 characters for a title, 20,000 for task details or a
-handoff, 4,000 for a note, a summary or a reason, and 32,000 for the request repeated in the task context; a task keeps
+handoff, 4,000 for a note, a summary or a reason, 8,000 for a task's notes from a first look at the code, and 32,000 for
+the request repeated in the task context; a task keeps
 its last 50 notes; the task context lists at most 100 changed files.
 
 ## How it works
@@ -88,7 +198,8 @@ its last 50 notes; the task context lists at most 100 changed files.
 1. **Planning.** Until tasks are filed, every main-agent request carries a short system-prompt block (832 characters):
    if the request contains more than one separate problem, call `file_tasks` before starting, one task per problem,
    each written out completely (symptoms, exact error text and quotes, expected behaviour, constraints, where to look)
-   so it can be done from its own text alone.
+   so it can be done from its own text alone. (`focus` in 0.4.0 adds a line asking for a short step list, and its
+   `file_tasks` text asks for the request's own words; see [Every session is a task list](#every-session-is-a-task-list-040).)
 2. **The list lives outside the conversation**, in a JSON state file per session. From then on every request carries
    the *current* task in full (details and notes) plus the titles and status of the others. The block changes only
    when the current task changes, a task is added or closed, or the session is compacted, so the system prompt stays
@@ -166,6 +277,153 @@ then on, each time a task is closed and the next becomes current, the conversati
   next steps, or stop and ask ..." message.
 - The final full-test-suite request stays: it is the check that the tasks' changes work together.
 
+## Every session is a task list (0.4.0)
+
+With the four 0.4.0 options on (the default), `focus` drives every session, not only multi-problem ones. With all four
+off it is 0.3.2's `focus` exactly (`test/v4-compat.test.js` compares every string the model sees, every state file and
+event against the frozen 0.3.2 build).
+
+- **The request is task 1** (`implicitTasks`). When the user's message arrives (`chat.message`), it becomes task 1 of
+  the session's list: its text is the user's words verbatim (the typed parts; opencode's synthetic parts are left out),
+  its title the first line. No tool call is needed, and nothing about the conversation changes: the planning block
+  stays as it is, so the model can still split the request with `file_tasks`, and when it does the filed list takes
+  over (task 1 is replaced by the filed tasks, which keep what was found before filing: notes, files read and changed,
+  the step list). A later message from the user is a new task appended to the list (an unsplit request before it is
+  closed); it keeps the normal conversation (no clean slate). Not a new task: the plugin's own follow-up, opencode's
+  automatic turns, a message that repeats the current task's text (a re-sent request), and any text listed in
+  `continueTexts` or opencode's "Continue if you have next steps, ..." sent as a message.
+- **A step list per task** (`stepLists`). The planning block ends "For work with several steps, keep a short step list
+  in the todo list (todowrite) and update it as you go."; a filed task's context ends "For a task with several steps,
+  start a short step list for it in the todo list (todowrite), replacing any earlier items, and update it as you go."
+  The todo list (`todo.updated`) is kept with the task that is current when the model writes it, so a new task starts
+  with none: the plugin cannot clear opencode's todo list itself (opencode 1.18.34's API reads it, `GET
+  /session/{id}/todo`; only the model's `todowrite` tool writes it), so it asks the model to replace the items, and the
+  previous task's items never count as the new task's steps. When the model stops while an unsplit request's step list
+  still has open items, one follow-up lists them ("Your todo list still has open items: ... Continue working on them.
+  If an item is already done or no longer needed, update the todo list to say so."), at most once per task. Filed
+  tasks keep their follow-ups, set-aside and closing request as before.
+- **Compaction handling, always on** (`compactionAnchor`), scoped to the current task. The summarizer's prompt ends with
+  a checklist ask: start the summary with "## Task checklist", one line per task, issue or requirement of the current
+  task (the request word for word for an unsplit request; the task's text for a filed one), each marked [done],
+  [in progress] or [not started], with the task's step list as evidence of progress. After the summary, the model's
+  view has: the request repeated word for word at the summary (an unsplit request; for a filed task the task context
+  in the system prompt carries its text), the step list as it stood under the summary, and the line "Next: use the
+  todowrite tool to make the todo list match the task checklist above, ... and check it before you finish."; opencode's
+  automatic "Continue if you have next steps, or stop and ask for clarification ..." turn reads "Continue with the
+  task." Nothing is added to the summarizer's own view, and the request keeps one system message.
+- **Filing wording** (`requestWords`). `file_tasks`: "Split the user's request into separate tasks, one per problem,
+  and keep them in a task list outside the conversation. Call it before starting work when the request contains more
+  than one separate problem. For each task, give a short title and the request's own words about that problem. List
+  the tasks so that a task comes after any task it depends on. Returns the first task."; a task's `details`: "The
+  request's own words about this problem." The planning block stays 0.3.2's (only the step-list line is added): a probe
+  that also replaced its "Write each task out completely and losslessly ..." line with the request's-own-words sentence
+  made the model compress its task texts (one list lost a real detail), while the tool texts alone kept the request's
+  words without losing anything.
+
+## Notes from a first look at the code (0.4.1)
+
+With the request's own words as each task's text (0.4.0), what the model found in the code before it filed the list --
+the files, the functions, a constraint that two tasks share -- had nowhere to go. 0.4.1 (`plannerNotes`, on by default)
+gives each `file_tasks` entry an optional third field, `notes`: "Optional. What you saw in the code for this problem: the
+files, functions and constraints that matter. Only what you saw in the code." (`file_tasks`' description adds "A task can
+also carry notes on what you saw in the code for it."). The task's text stays the request's own words; the notes are kept
+apart (`planner_notes` in the state file; empty notes, `false` or a bare "n/a" are dropped) and shown in that task's context only,
+right after its text:
+
+```
+The current task is task 2 of 3: ...
+
+<the request's own words about it>
+
+Notes from a first look at the code (not verified; check before relying on them):
+<the notes>
+```
+
+They are not repeated anywhere else: not in the other tasks' lines, a tool result, a follow-up, the summarizer's prompt or
+the checklist ask (the checklist follows the task's own words). After a compaction the task context is shown again with
+them. `add_task` is unchanged. With `plannerNotes: false`, `focus` records exactly what the frozen 0.4.0 build records
+(`test/v41-compat.test.js`).
+
+## A single problem stays plain; notes and answers (0.4.2)
+
+Six focus options, all on by default; all six off, `focus` records exactly what the frozen 0.4.1 build records
+(`test/v42-compat.test.js`).
+
+**`startGate`, `leanTools`.** Before any task list, the plugin's part of the system prompt is one line:
+
+```
+<task_planning>
+If the user's request contains more than one separate problem (for example several bugs, or several changes that can each be made on their own), call start_task_list before you start working. Otherwise just do the work.
+</task_planning>
+```
+
+`start_task_list` (no arguments) returns the planning instructions -- 0.4.1's lines on lossless task texts, planner
+notes, order and dependencies, and fresh conversations -- and the same lines are the planning block until `file_tasks`.
+Until the list is started the six task tools carry one-line descriptions (opencode 1.18.34's `tool.definition` hook,
+called on every step; only descriptions change, never parameters), so a single-problem session carries one line and
+seven short tool texts. `file_tasks` or `add_task` without `start_task_list` still work and count as starting the list.
+A single problem gets no step-list line, and after a summary its request is repeated word for word (the checklist ask
+stays) but it is not asked to rebuild a todo list unless the model already keeps one.
+
+**`doneNotes`, `notesAnyTask`.** A note's result ends with "This task is still open. When it is finished, call
+finish_task; its handoff is where the completion summary goes." (a closed task: "This task is closed (done)."). Wherever
+notes are shown -- the task context, the compaction context, a follow-up, `list_tasks` -- they sit under the task's status:
+"Status: open." then "Progress notes (written while working; the status above is what counts):". Notes never change the
+view key, so the system prompt stays byte-stable within a task. `task_note` says a note can go on a later task; such a
+note shows, labelled, when that task starts.
+
+**`interactiveAnswers`.** The plugin reads `globalThis[Symbol.for("opencode.interaction-mode")]`, a `Map` of session id to
+`"interactive"`, `"plan-first"` or `"autonomous"`, at each decision (no Map, no entry or any other value: autonomous,
+which is 0.4.1's behaviour exactly). Interactive: a message typed before any list is filed is added to the request (task
+1 stays open, the request keeps the original words plus "Added later:" and the answer); a message while a filed task is
+current becomes a progress note on it ("From the user: ..."); an idle gets no follow-up. Plan-first: the plugin that
+publishes the Map owns the planning window -- "plan-first" while it is open, "autonomous" once it closes -- and while it
+reads "plan-first" a typed message joins the request and an idle gets no follow-up. The window is recorded (`plan_phase`
+in the state file, a `plan-phase-ended` event with why: `answer`, `filed`, `changed` or `window-closed`). The owner may
+flip the key on the very message that answers its question before this plugin sees that message, so a message that
+arrives while the recorded window is still open joins the request too.
+
+**`typedFirstMessage`.** The first-message capture (for the request in the task context) leaves out opencode's synthetic
+text parts, as the request handling already did.
+
+## Filing first and final reports (0.4.2-2, 0.4.2-3)
+
+- **Filing first** (`fileFirst`): once the agent starts a task list, every other tool call is refused until the tasks are
+  filed, and each refusal says how to call `file_tasks` (in words, with no example call to copy). Calls made in parallel
+  in one response count as one refusal. The 3rd refusal, or the 3rd filing that fails (malformed arguments, an empty title
+  or details), drops the list, and the request is worked in one piece.
+- **Task wording** (`taskWording`): the texts call the request's items tasks (bugs to fix, features to build, questions to
+  research), not problems.
+- **Final reports** (`finalReport`): `finish_task` and `give_up_task` take a `report` beside the `handoff`. The handoff is
+  for the later tasks (what changed, what to watch for); the report is for the user (what changed, how it was checked).
+  Reports are kept with their task and shown to no later task; once every task is closed, the closing request asks for the
+  final summary built from them.
+
+With these options off, `focus` records exactly what the frozen 0.4.2 build (`test/v421-compat.test.js`) and 0.4.2-2
+build (`test/v422-compat.test.js`) record.
+
+## The start choice (0.4.3)
+
+Before any task list, the one line in the system prompt asks the agent to choose (`choiceGate`, 0.4.3-1):
+
+> Before you start working, call one of these two tools: if the user's request is multiple discrete tasks that can be
+> split up and worked on sequentially, call start_multi_task(); otherwise, if it is one task (even if it may have many
+> sub-tasks as you work towards completion), call start_single_task().
+
+0.4.3-2 (`choiceOneTask`) adds: "Several symptoms of one bug, the steps of one change, and investigating then fixing one
+problem are each one task."
+
+- **`start_multi_task`** starts the task-list flow: filing first, then the tasks one at a time, with handoffs and reports.
+- **`start_single_task`** works the request as one task. Its reply asks for a todo list (what the request asks for, in its
+  own words, with the planned steps); until the agent writes one, other tool calls are refused (`singleTodoFirst`; the 3rd
+  refusal goes on without it). If the agent stops with todo items still open, a follow-up names them
+  (`singleTodoEndCheck`, at most twice per session).
+- **Before the choice**, every other tool call is refused, one strike per step; the 3rd strike goes on with the request as
+  one task. If the agent stops with only a reply, it is asked once to choose. Each new request makes its own choice.
+
+With `choiceGate` off, `focus` records exactly what the frozen 0.4.2-3 build records (`test/v431-compat.test.js`); with
+`choiceOneTask` off, what 0.4.3-1 records (`test/v432-compat.test.js`).
+
 ## `opencode run` and outside drivers
 
 The TUI and `opencode serve` keep running, so the plugin sends its follow-ups itself through the SDK client's
@@ -200,29 +458,34 @@ client has exited.
   Written atomically (temp file + rename) and synchronously, because `opencode run` disposes the plugin a few
   milliseconds after idle.
 - `<dir>/.events.jsonl`: one line per event (`loaded`, `filed`, `noted`, `finished`, `gave-up`, `followup`,
-  `delivered`, `superseded`, `compacted`, `shown`, `stopped`, `error`, ...), for whoever wants to know what happened.
+  `delivered`, `superseded`, `compacted`, `shown`, `stopped`, `error`; 0.4.0: `implicit-task`, `continued`,
+  `anchor-asked`, `anchor-shown`, ...), for whoever wants to know what happened.
 
 ## Hooks used
 
 | hook | stable? | used for |
 |---|---|---|
 | `tool` | stable | the six task tools (`focus` and `tasks` modes). Arguments are plain JSON Schema, which opencode 1.18 accepts for plugin tools; the plugin validates them itself (local models often send arrays and numbers as strings) |
-| `event` | stable | `session.status` / `session.idle` (follow-ups), `session.error` and assistant `message.updated` errors (no follow-up after a failure or abort), `session.created` / `session.updated` (sub-agent sessions are skipped), `session.compacted`, `todo.updated` (`enforce`) |
-| `chat.message` | stable | a follow-up arrived (delivered) or the user said something else; remembers the agent and model for `promptAsync` |
-| `experimental.chat.messages.transform` | **experimental** | marks "the next system prompt belongs to a main-agent request" (title and summary requests get nothing); `focus`: the clean-slate view, for the agent and for the summarizer |
+| `event` | stable | `session.status` / `session.idle` (follow-ups), `session.error` and assistant `message.updated` errors (no follow-up after a failure or abort), `session.created` / `session.updated` (sub-agent sessions are skipped), `session.compacted`, `todo.updated` (`enforce`; `focus` 0.4.0: the current task's step list) |
+| `chat.message` | stable | a follow-up arrived (delivered) or the user said something else (`focus` 0.4.0: the request becomes task 1, a later message a new task); remembers the agent and model for `promptAsync` |
+| `experimental.chat.messages.transform` | **experimental** | marks "the next system prompt belongs to a main-agent request" (title and summary requests get nothing); `focus`: the clean-slate view, for the agent and for the summarizer; 0.4.0: the compaction anchor on the agent's view after a summary |
 | `experimental.chat.system.transform` | **experimental** | adds the planning block / the task block (`focus`: the task context) |
-| `experimental.session.compacting` | **experimental** | puts the task list into the summarizer's prompt (`focus`: the whole prompt when opencode's previous summary predates the task) |
+| `experimental.session.compacting` | **experimental** | puts the task list into the summarizer's prompt (`focus`: the whole prompt when opencode's previous summary predates the task; 0.4.0: the checklist ask for the current task) |
+| `tool.definition` | stable | `focus` 0.4.2 (`leanTools`): one-line task-tool descriptions until a list is started. opencode 1.18.34 calls it for every tool on every step with only `{toolID}`; the session is the one main session the process has seen |
+| `tool.execute.before` | stable | `focus` 0.4.2-2 (`fileFirst`): refuses other tool calls between starting a list and filing it; 0.4.3-1: before the start choice (`choiceGate`) and before the first todo list on the one-task path (`singleTodoFirst`). A refusal is the hook throwing; the agent reads its text as the call's error |
+| `tool.execute.after` | stable | `focus`: the file map (0.3.1); 0.4.2: a plan-first session's planning phase ends at its first file change; 0.4.2-2: after a malformed filing call, how to file |
 | `dispose` | stable | a last state write |
 
 The experimental hooks can change shape in any opencode release; the tests pin the 1.18.34 behaviour.
 
 ## Limits
 
-- The model has to call `file_tasks`. A model that ignores the planning block gets plain opencode behaviour, plus the
-  planning block on each request (byte-stable, so a prompt cache absorbs it).
-- Splitting is only as good as the model's task texts. The instructions ask for lossless copies of the request, but a
-  detail left out of a task cannot be recovered from the task alone; the original request stays in the conversation
-  until the first compaction.
+- The model has to call `file_tasks` to split a request. In `tasks` (and `focus` before 0.4.0) a model that ignores the
+  planning block gets plain opencode behaviour, plus the planning block on each request (byte-stable, so a prompt cache
+  absorbs it); in 0.4.0's `focus` the unsplit request is still task 1, with its step list and the compaction handling.
+- Splitting is only as good as the model's task texts. The instructions ask for the request's own words about each
+  task (0.3.x: lossless copies), but a detail left out of a task cannot be recovered from the task alone; the request
+  stays in the task context.
 - Follow-ups add turns: per task at most 2 follow-ups plus the hand-over to the next task (or the final pass), and never
   more than 24 per session.
 - `enforce` counts only what `todowrite` says; a model that never keeps a todo list is never followed up.
@@ -231,6 +494,9 @@ The experimental hooks can change shape in any opencode release; the tests pin t
   requests; opencode retries the step without the block, so the agent never sees it. `focus` appends its block to the
   existing system prompt instead and is not affected.
 - Sub-agent sessions are never driven or injected into (they can still call the tools, which keep a separate list).
+- `leanTools`: `tool.definition` gets no session id. With one main session per process (`opencode run`) it is exact; a
+  process that has seen more than one main session (the TUI or `opencode serve` with several) gives every step the
+  one-line descriptions and logs `lean-tools-ambiguous` once (the planning block and the task context carry the rules).
 - Exercised with `opencode run`, `opencode serve` (HTTP) and the plain TUI.
 
 ## Compatibility
@@ -249,7 +515,8 @@ npm run e2e    # end to end against the real opencode binary and a scripted mock
 
 `npm test` needs Node 18 or newer and nothing else.
 
-`npm run e2e` (`test/e2e/e2e.mjs [focus|focus-serve|focus-edge|serve|run|probe|enforce|enforce-serve|all] [--out DIR]`) runs opencode against a
+`npm run e2e` (`test/e2e/e2e.mjs [MODE|all] [--out DIR]`; the modes are listed in `ALL` at the top of the file, from
+`v4.3-2-single`, `v4.3-2-multi` and `v4.3-2-refused` back to `run` and `probe`) runs opencode against a
 local mock model, with no GPU and no network. It needs:
 
 - Linux with bubblewrap (`bwrap`): the test re-runs itself inside `bwrap --unshare-net`. `--no-sandbox` skips that, at
@@ -266,10 +533,49 @@ follow-ups, then it is set aside), is handed the third, finishes it, runs the fi
 that `opencode run` still exits at the first idle without answering an in-process follow-up, so an opencode upgrade
 that changes this shows up. The `focus` modes run the same scenario and check, request by request, what the model was
 shown after each boundary and what the summarizer was given for a compaction inside task 2; `focus-edge` has opencode
-compact right at a boundary.
+compact right at a boundary. `v4` (0.4.0's defaults) gives a single-problem request: the model keeps a step list, a
+large step makes opencode compact, and the checks cover the checklist ask in the summarizer's prompt, the request and
+step list after the summary, "Continue with the task.", the one step follow-up, a continue text that starts no task and
+a second message that becomes task 2; `v4-multi` files the three problems and compacts inside tasks 1 and 2 (each
+checklist scoped to its task, task 1's step list never shown in task 2); `v4.1` (0.4.1's defaults) is `v4-multi` with
+notes filed on task 2 only, and checks that they reach the model in every task-2 request (after its compaction too) and
+in no other, with `notes` optional in the schema opencode sends. `v4.2` (0.4.2's defaults) is `v4`'s single problem
+with no todo list: one line in the system prompt, the one-line tool descriptions in every request, the request and
+"Continue with the task." after the summary with nothing added, no follow-up; `v4.2-multi` starts the list with
+`start_task_list` (one-line block and tool texts before it, full ones after, across `opencode run` processes), files it
+from the planning instructions, notes on task 3 what task 1 found (shown labelled in task 3's context only) and writes a
+"Task 1 done" note that, after a compaction, shows under "Status: open.". The `focus` modes run with the 0.4.x options
+off, `v4` and `v4-multi` with `plannerNotes` and 0.4.2's options off, `v4.1` with 0.4.2's options off. Every focus and v4 mode runs the mock strict: a second system message is rejected, as Qwen3.8's template does.
 
 ## Versions
 
+- **0.4.3-2**: the start choice's line adds the one-task sentence (`choiceOneTask`, on by default; off = 0.4.3-1 exactly).
+- **0.4.3-1**: the start choice (`choiceGate`), and on the one-task path a todo list first (`singleTodoFirst`) and a
+  follow-up for open todo items (`singleTodoEndCheck`), each on by default. See [The start choice (0.4.3)](#the-start-choice-043).
+- **0.4.2-3**: final reports for the user (`finalReport`, on by default; off = 0.4.2-2 exactly).
+- **0.4.2-2**: filing first and task wording (`fileFirst`, `taskWording`, on by default; both off = 0.4.2 exactly). Each
+  refusal says how to file; parallel calls count once; the 3rd failed filing drops the list too; `add_task` before a
+  filed list files its first task; a single filed task shows the request once. See
+  [Filing first and final reports](#filing-first-and-final-reports-042-2-042-3).
+- **0.4.2**: six focus options, on by default (all off: 0.4.1 exactly, `test/v42-compat.test.js`): `doneNotes`,
+  `notesAnyTask`, `startGate` (the `start_task_list` tool), `leanTools` (the `tool.definition` hook), `interactiveAnswers`,
+  `typedFirstMessage`. See [A single problem stays plain; notes and answers (0.4.2)](#a-single-problem-stays-plain-notes-and-answers-042).
+- **0.4.1**: `file_tasks` takes optional notes per task on what the model saw in the code (`plannerNotes`, on by
+  default), shown in that task's context only under "Notes from a first look at the code (not verified; check before
+  relying on them):". Nothing else changes: with the option off, `focus` records exactly what the frozen 0.4.0 build
+  records, and on, with no notes filed, it differs only in the `file_tasks` definition and the feature lists
+  (`test/v41-compat.test.js`).
+- **0.4.0**: every `focus` session is a task list (the request is task 1 when nothing is filed; a new user message is a
+  new task; `continueTexts`), a step list per task in opencode's todo list (one follow-up for an unsplit request's open
+  steps), the compaction handling always on and scoped to the current task (checklist for the summarizer; after the
+  summary the request's words, the step list and the todo-list line; "Continue with the task."), and the filing tool
+  texts ask for the request's own words (the planning block stays 0.3.2's, plus the step-list line). Each behind an option, on by default; with the four off, `focus` records exactly
+  what the frozen 0.3.2 build records (`test/v4-compat.test.js`). The handoff keeps 0.3.2's facts-only wording.
+
+- **0.3.2**: the handoff's description (`finish_task`, `give_up_task`) no longer ends with `Write "none" if nothing.`,
+  in both its wordings (with and without the file map). Nothing else changes: `test/focus32-plugin.test.js` checks
+  that `focus` records exactly what the frozen 0.3.1 build records once that sentence is taken out, and with the three
+  features off `focus` is 0.3.0's minus that sentence (`test/compat.test.js`).
 - **0.3.1**: `focus` gains the file map, the test-discipline line and the requirements check in the closing request
   (all on by default; with `fileMap: false, testRule: false, requirementsCheck: false` it is 0.3.0's `focus` exactly,
   which `test/compat.test.js` checks against the frozen 0.3.0 build).
