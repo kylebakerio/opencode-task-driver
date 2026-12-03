@@ -90,6 +90,8 @@ More detail: [A task-list plugin for opencode](https://lab.kylebaker.io/blog/ope
 [Re-inserting the task after compaction](https://lab.kylebaker.io/blog/two-fixes-for-compaction),
 [Multi-bug sessions and compaction](https://lab.kylebaker.io/blog/composite-tasks-and-compaction),
 [A bug inside a multi-bug session](https://lab.kylebaker.io/blog/composite-versus-single-bugs),
+[A forced to-do list or a written plan did not raise Inkling's solve rate](https://lab.kylebaker.io/blog/planning-step-no-measurable-gain),
+[One extra message after a failed run](https://lab.kylebaker.io/blog/one-more-message-after-a-failed-run),
 [The best setup for an 8 GB laptop](https://lab.kylebaker.io/blog/best-setup-8gb-laptop) and
 [Local models against Claude on real bugs](https://lab.kylebaker.io/blog/local-vs-cloud-on-real-bugs).
 
