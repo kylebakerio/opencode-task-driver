@@ -7,7 +7,15 @@
 // 0.4.3-1's choiceGate off: focus is then 0.4.2-3's exactly (test/v431-compat.test.js). It is part of V422_OFF (so of every
 // older OFF set), and the 0.4.2-3 suite (v422-plugin) pins 0.4.2-3 with V431_OFF.
 // 0.4.3-2's choiceOneTask off: focus is then 0.4.3-1's exactly (test/v432-compat.test.js); part of V431_OFF (so of every older set)
-export const V432_OFF = Object.freeze({ choiceOneTask: false });
+// 0.4.4-c1's options at 0.4.3-2's values: focus is then 0.4.3-2's exactly (test/c1-compat.test.js); part of V432_OFF (so of every older set)
+// 0.4.4-c2's twoStepClose off: focus is then 0.4.4-c1's exactly (test/c2-compat.test.js); part of C1_OFF (so of every older set)
+// 0.4.4-cb3's todoBeforeWrite off: focus is then 0.4.4-cb2's exactly (test/cb3-compat.test.js); part of CB_OFF (so of every older set)
+export const CB3_OFF = Object.freeze({ todoBeforeWrite: false });   // (it takes bashWriteGate and 0.4.4-cb4's investigateFirst with it)
+// 0.4.4-cb's three off: focus is then 0.4.4-c2's exactly (test/cb-compat.test.js); part of C2_OFF (so of every older set)
+export const CB_OFF = Object.freeze({ planLine: false, shortClose: false, ...CB3_OFF });   // singleCheck is off by default
+export const C2_OFF = Object.freeze({ ...CB_OFF, twoStepClose: false });
+export const C1_OFF = Object.freeze({ ...C2_OFF, todo: true, hideTools: false, singleInert: false, shortBash: false });
+export const V432_OFF = Object.freeze({ choiceOneTask: false, ...C1_OFF });
 export const V431_OFF = Object.freeze({ choiceGate: false, singleTodoFirst: false, singleTodoEndCheck: false, ...V432_OFF });   // + the single path's two options
 export const V422_OFF = Object.freeze({ finalReport: false, ...V431_OFF });
 export const V421_OFF = Object.freeze({ taskWording: false, fileFirst: false, ...V422_OFF });

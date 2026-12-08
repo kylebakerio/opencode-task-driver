@@ -15,9 +15,15 @@ Since 0.4.3 the agent first chooses how to work a request: `start_multi_task` fo
 task list before anything else runs) or `start_single_task` for one, which it works with a todo list. See
 [The start choice (0.4.3)](#the-start-choice-043).
 
+Since 0.4.4 the agent investigates before it changes anything: once it has chosen how to work, it is told to read the
+code and, for a bug, find the underlying cause, then write a short step list. File changes (including ones made through
+`bash`) are refused until that task has a list; reading and running commands never are. The task tools stay hidden until a
+task list is started, and opencode's own todo prompts are replaced by this. See
+[Investigate first (0.4.4)](#investigate-first-044).
+
 - One JavaScript file, no dependencies.
-- Tested together with a system prompt, v1.3, which this repo ships with the small plugin that puts it in place of
-  opencode's own instructions. See [The system prompt it was tested with](#the-system-prompt-it-was-tested-with-v13).
+- Tested together with a system prompt, v1.3b (0.4.4; 0.4.3-2 used v1.3), which this repo ships with the small plugin that
+  puts it in place of opencode's own instructions. See [The system prompt it was tested with](#the-system-prompt-it-was-tested-with-v13b).
 - Modes: `focus` (default), `tasks`, `enforce` and `off`. See [Modes](#modes).
 - Tested with opencode 1.18.34 on Linux. See [Compatibility](#compatibility).
 - How it did, with charts and caveats: [Results](#results).
@@ -43,7 +49,19 @@ its own, and followed up until it is finished, given up, or set aside.
 
 ## Results
 
-The results below are for the driver together with the v1.3 system prompt in this release, not for either one alone.
+**0.4.4 against 0.4.3-2.** On 111 pairs of the same problem run on the same model and settings (four models), 0.4.4 with
+the v1.3b prompt solved 77 on the first attempt and 0.4.3-2 with v1.3 solved 82. That difference is well inside chance
+(McNemar p = 0.36; on the latest attempt each it is 77 to 77). 0.4.4 is leaner: each model request carries a tool
+section about 45% smaller (about 2,700 fewer prompt tokens per request), and a run took about 12% less time. On one
+model (Qwen3.8-27B on hipfire) it made about 20% more requests, so it was not cheaper there. The prompt changed with the
+driver, so these pairs do not separate the two.
+
+**0.4.4 against plain opencode, first data.** On Qwen4-35B-A3B (UD-IQ4_XS, one RX 7900 XTX), two attempts per problem on
+11 problems: 0.4.4 + v1.3b solved 12 of the 22 attempts, was ahead of plain opencode on 5 problems, behind on 1 and level
+on 5. That is too few problems for a significance claim.
+
+The rest of this section is 0.4.3-2's results. They are for the driver together with the v1.3 system prompt, not for
+either one alone.
 
 On a set of 46 coding problems in real projects (mostly bugs to fix, one request each), task driver 0.4.3-2 with the v1.3 system
 prompt solved more problems on the first attempt than plain opencode on all three models that have run the whole set. On
@@ -128,11 +146,13 @@ from a project's `.opencode/plugin/` (`plugins/` works too). Options cannot be p
 
 `opencode run --pure` skips every external plugin, this one included.
 
-## The system prompt it was tested with (v1.3)
+## The system prompt it was tested with (v1.3b)
 
-0.4.3-2 was measured together with a replacement for opencode's own general instructions: `prompts/v1-3.md`, put in
-place by `prompts/system-prompt.js`. Results for 0.4.3-2 are for the driver together with this prompt; the two changed
-together, so they cannot be told apart in those numbers.
+0.4.4 was measured together with a replacement for opencode's own general instructions: `prompts/v1-3b.md`, put in place
+by `prompts/system-prompt.js`. v1.3b is 0.4.3-2's v1.3 (`prompts/v1-3.md`) without one sentence, "Work out the cause
+before you change anything, and fix the cause rather than the symptom.": 0.4.4 says that itself, at the point the agent
+starts a task. Results are for each driver together with its prompt; the two changed together, so they cannot be told
+apart in those numbers.
 
 - `prompts/system-prompt.js` replaces only the first part of opencode's system message, its own instructions (the text
   that starts "You are opencode, ..."), with the file's text, used exactly as it is. The lines about the model and the
@@ -149,7 +169,7 @@ To use both, name them in `opencode.json`, the prompt plugin first (both files a
 ```json
 {
   "plugin": [
-    ["file:///path/to/opencode-task-driver/prompts/system-prompt.js", { "file": "/path/to/opencode-task-driver/prompts/v1-3.md" }],
+    ["file:///path/to/opencode-task-driver/prompts/system-prompt.js", { "file": "/path/to/opencode-task-driver/prompts/v1-3b.md" }],
     ["file:///path/to/opencode-task-driver/dist/opencode-task-driver.js", { "mode": "focus" }]
   ]
 }
@@ -189,6 +209,17 @@ All options are optional.
 | `singleTodoFirst` | `true` | `focus` only (0.4.3-1): after `start_single_task`, other tool calls wait for a first todo list (`todowrite`); the 3rd refusal goes on without one |
 | `singleTodoEndCheck` | `true` | `focus` only (0.4.3-1): a stop on a one-task request with open todo items gets a follow-up naming them, at most 2 per session |
 | `choiceOneTask` | `true` | `focus` only (0.4.3-2): the choice line adds "Several symptoms of one bug, the steps of one change, and investigating then fixing one problem are each one task." |
+| `todo` | `false` | `focus` only (0.4.4): `true` brings back 0.4.3-2's todo behaviour (the todo list first on the one-task path, its texts); see [Investigate first](#investigate-first-044) |
+| `hideTools` | `true` | `focus` only (0.4.4): the six task-list tools are in the model's tool list only once a task list is started (and never in a sub-agent session) |
+| `singleInert` | `true` | `focus` only (0.4.4): outside a task list those tools answer one line and change nothing; a request worked as one task gets no closing request |
+| `shortBash` | `true` | `focus` only (0.4.4): opencode's `bash` description in about 1,000 characters |
+| `twoStepClose` | `true` | `focus` only (0.4.4): a task list's closing request in two turns; `shortClose` (on) replaces it with one message |
+| `planLine` | `true` | `focus` only (0.4.4): the one-task reply's base text |
+| `shortClose` | `true` | `focus` only (0.4.4): when the last task of a list closes, one message: run the tests once, fix what the changes broke, then the final summary from the reports |
+| `singleCheck` | `false` | `focus` only (0.4.4): one last requirements check after the final message of a one-task request |
+| `todoBeforeWrite` | `true` | `focus` only (0.4.4): in the current task, a file change is refused until a step list (`todowrite` with an open item) exists for that task; the 3rd refusal goes through |
+| `bashWriteGate` | `true` | `focus` only (0.4.4): a `bash` command that changes a file counts as a file change for that gate (reads, searches, test and build runs never do) |
+| `investigateFirst` | `true` | `focus` only (0.4.4): the investigate-first wording in the one-task reply, each task's step-list line and the refusal |
 
 Fixed limits: 40 tasks per session; longer text is clipped at 200 characters for a title, 20,000 for task details or a
 handoff, 4,000 for a note, a summary or a reason, 8,000 for a task's notes from a first look at the code, and 32,000 for
@@ -426,6 +457,36 @@ problem are each one task."
 With `choiceGate` off, `focus` records exactly what the frozen 0.4.2-3 build records (`test/v431-compat.test.js`); with
 `choiceOneTask` off, what 0.4.3-1 records (`test/v432-compat.test.js`).
 
+## Investigate first (0.4.4)
+
+After the start choice, the agent is told to investigate before it writes:
+
+- **One task** (`start_single_task`): the reply is "Noted: work on the request as one task. First investigate: read the code
+  and, for a bug, work out the underlying cause, not just the symptom. When you understand it, write a short step list
+  with todowrite. Reading and running commands is fine before that; file changes are refused until the list exists."
+- **Several tasks**: each filed task's context carries the same line for that task ("First investigate this task: ...").
+- **The gate**: until the current task has a step list, an edit, a write, a patch or a `bash` command that changes a file is
+  refused with "Not run, nothing was changed: first finish investigating (for a bug, its underlying cause), then write a
+  short step list for this task with todowrite. File changes are accepted after that." An earlier task's list does not
+  count. One strike per step; the 3rd refused change goes through.
+
+What else changed from 0.4.3-2, all by default:
+
+- The six task-list tools are hidden until a task list is started (`start_multi_task`'s reply carries their texts); outside
+  a list they do nothing. opencode's `bash` description is shortened to about 1,000 characters.
+- The todo list is no longer forced first on the one-task path (`singleTodoFirst` runs only with `todo` on); the step
+  list before the first change replaces it. A stop with step-list items still open gets the same follow-up as in 0.4.3-2.
+- A task list closes with one short message (run the tests once, fix what the changes broke, then the final summary from
+  the reports) instead of 0.4.3-2's longer closing request with its requirements re-read. A request worked as one task
+  gets no closing request.
+- The interaction modes work as in 0.4.2: in `interactive` and `plan-first` an answer the user types joins the request and
+  no follow-up is sent while the agent waits for one.
+
+With `investigateFirst` off, `focus` records exactly what the frozen 0.4.4-cb3.1 build records; each earlier option has its
+own compat test back to 0.4.3-2 (`test/c1-compat.test.js`, `test/c2-compat.test.js`, `test/cb-compat.test.js`,
+`test/cb2-compat.test.js`, `test/cb3-compat.test.js`). The lab ran 0.4.4 with opencode's sub-agent (`task`) tool turned
+off (`"tools": {"task": false}` and `"permission": {"task": "deny"}` in opencode's config); that is part of the tested setup.
+
 ## `opencode run` and outside drivers
 
 The TUI and `opencode serve` keep running, so the plugin sends its follow-ups itself through the SDK client's
@@ -517,6 +578,9 @@ npm run e2e    # end to end against the real opencode binary and a scripted mock
 
 `npm test` needs Node 18 or newer and nothing else.
 
+`node test/e2e/c1.mjs [SCENARIO ...]` runs 0.4.4's scenarios the same way (the tools each request really carries, the
+investigate-first gate on one task and per task, `bash` writes, the closing message).
+
 `npm run e2e` (`test/e2e/e2e.mjs [MODE|all] [--out DIR]`; the modes are listed in `ALL` at the top of the file, from
 `v4.3-2-single`, `v4.3-2-multi` and `v4.3-2-refused` back to `run` and `probe`) runs opencode against a
 local mock model, with no GPU and no network. It needs:
@@ -551,6 +615,12 @@ off, `v4` and `v4-multi` with `plannerNotes` and 0.4.2's options off, `v4.1` wit
 
 ## Versions
 
+- **0.4.4**: investigate first, then a step list before the first change (`investigateFirst`, `todoBeforeWrite`,
+  `bashWriteGate`); the task tools hidden until a list starts (`hideTools`, `singleInert`); a short `bash` description
+  (`shortBash`); one short closing message (`shortClose`); the todo list no longer forced (`todo` off). Tested with the
+  v1.3b prompt. See [Investigate first (0.4.4)](#investigate-first-044). It was built as a series of candidate builds
+  (0.4.4-c1 to 0.4.4-cb4, frozen in `test/fixtures/`); 0.4.4 is 0.4.4-cb4 with only its version changed
+  (`test/v44-release.test.js`).
 - **0.4.3-2**: the start choice's line adds the one-task sentence (`choiceOneTask`, on by default; off = 0.4.3-1 exactly).
 - **0.4.3-1**: the start choice (`choiceGate`), and on the one-task path a todo list first (`singleTodoFirst`) and a
   follow-up for open todo items (`singleTodoEndCheck`), each on by default. See [The start choice (0.4.3)](#the-start-choice-043).

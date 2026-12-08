@@ -1,6 +1,6 @@
 {
   "name": "opencode-task-driver",
-  "version": "0.4.3-2",
+  "version": "0.4.4",
   "description": "opencode plugin: split a multi-problem request into tasks and work them one at a time",
   "private": true,
   "author": "Kyle Baker",
@@ -26,7 +26,7 @@
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node scripts/build.mjs && node --test test/core.test.js test/plugin.test.js test/compat.test.js test/focus-core.test.js test/focus-plugin.test.js test/focus31-core.test.js test/focus31-plugin.test.js test/focus32-plugin.test.js test/v4-core.test.js test/v4-plugin.test.js test/v4-compat.test.js test/v41-core.test.js test/v41-plugin.test.js test/v41-compat.test.js test/v42-core.test.js test/v42-plugin.test.js test/v42-compat.test.js test/v421-core.test.js test/v421-plugin.test.js test/v421-compat.test.js test/v422-core.test.js test/v422-plugin.test.js test/v422-compat.test.js test/v431-core.test.js test/v431-plugin.test.js test/v431-compat.test.js test/v431-todo.test.js test/v432-core.test.js test/v432-compat.test.js test/system-prompt.test.js",
+    "test": "node scripts/build.mjs && node --test test/core.test.js test/plugin.test.js test/compat.test.js test/focus-core.test.js test/focus-plugin.test.js test/focus31-core.test.js test/focus31-plugin.test.js test/focus32-plugin.test.js test/v4-core.test.js test/v4-plugin.test.js test/v4-compat.test.js test/v41-core.test.js test/v41-plugin.test.js test/v41-compat.test.js test/v42-core.test.js test/v42-plugin.test.js test/v42-compat.test.js test/v421-core.test.js test/v421-plugin.test.js test/v421-compat.test.js test/v422-core.test.js test/v422-plugin.test.js test/v422-compat.test.js test/v431-core.test.js test/v431-plugin.test.js test/v431-compat.test.js test/v431-todo.test.js test/v432-core.test.js test/v432-compat.test.js test/c1-core.test.js test/c1-plugin.test.js test/c1-compat.test.js test/c2-closing.test.js test/c2-compat.test.js test/cb-plugin.test.js test/cb-compat.test.js test/cb2-compat.test.js test/cb3-plugin.test.js test/cb3-compat.test.js test/cb31-bash.test.js test/cb4-plugin.test.js test/v44-release.test.js test/system-prompt.test.js",
     "e2e": "node test/e2e/e2e.mjs"
   },
   "engines": {

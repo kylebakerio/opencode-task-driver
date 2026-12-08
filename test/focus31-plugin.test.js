@@ -75,7 +75,7 @@ for (const impl of Object.keys(IMPLS)) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "otd-map-"));
     delete process.env.OPENCODE_TASK_DRIVER;
     const mod = await import(IMPLS[impl]);
-    const hooks = await mod.TaskDriver({ client: { session: {} }, directory: ws }, { dir, delivery: "file" });
+    const hooks = await mod.TaskDriver({ client: { session: {} }, directory: ws }, { dir, delivery: "file", singleInert: false });   // 0.4.4-c1: file_tasks without a started list does nothing
     await hooks.tool.file_tasks.execute({ tasks: [T(1), T(2)] }, ctx());
     const bash = (command, extra = {}) => hooks["tool.execute.after"]({ tool: "bash", sessionID: SID, callID: "c", args: { command, description: "d", ...extra } }, { title: "", output: "", metadata: {} });
     await bash("cd sub && cat a.js missing.js ../top.js");                     // a cd holds for the rest of the command

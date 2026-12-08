@@ -36,7 +36,7 @@ function finish(s, n, report = REPORT(n)) {
 const noReport = (text, where) => { for (const n of [1, 2, 3]) assert.doesNotMatch(String(text), new RegExp(`REPORT-${n}`), `${where}: report ${n} leaked`); };
 
 test("0.4.2-3: final_report sits on the state only when on; each task then carries report: null", () => {
-  assert.equal(core.VERSION, "0.4.3-2");
+  assert.equal(core.VERSION, "0.4.4");
   const off = filed({});
   assert.equal("final_report" in off.features, false);
   assert.equal(off.tasks.some((t) => "report" in t), false, "off: the task objects are 0.4.2-2's");

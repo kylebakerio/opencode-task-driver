@@ -39,6 +39,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import * as core from "./core.js";
 
 const TITLE_PROMPT = "You are a title generator";   // opencode's title agent; its requests get nothing from us
@@ -178,18 +179,49 @@ export const TaskDriver = async (input, options = {}) => {
   // v4.3-2 (0.4.3-2), on by default; off = 0.4.3-1 exactly (test/v432-compat.test.js): choiceOneTask (the gate in the trial's
   // wording B: the gate line + "Several symptoms of one bug, the steps of one change, and investigating then fixing one problem
   // are each one task.").
+  // 0.4.4-c1 (a candidate; not a released version), test/c1-*.test.js; at {todo: true, the other three false} focus is 0.4.3-2 exactly:
+  // todo (OFF by default: no todo text or forced list on either path, todowrite not in the model's tool list; on = 0.4.3-2's todo
+  // behaviour; docs/todo-mode.md), hideTools (the six task-list tools are in the model's list only once a task list is started:
+  // marked off on the newest user message at every step, in every sub-agent session, never stored; start_multi_task's reply carries their
+  // texts), singleInert (those tools answer one line and change nothing outside a task list; a one-task request never gets the
+  // closing request), shortBash (opencode's bash in about 1,000 characters).
+  // 0.4.4-c2 (test/c2-*.test.js; off = 0.4.4-c1 exactly): twoStepClose (the multi path's closing request is two turns: check the
+  // request as the last task closes; the tests and the summary as a follow-up after that stopped; one message where the session's
+  // idle gets no follow-up).
+  // 0.4.4-cb (test/cb-*.test.js; the three off = 0.4.4-c2 exactly): planLine (start_single_task's reply asks for the request and where to look,
+  // written down before editing; the todo option has its own reply), shortClose (one short closing message for a filed list, in
+  // place of the two turns), singleCheck (OFF by default: one last check after a one-task request's final message).
+  // 0.4.4-cb3 (candidate B3, cand-1203b3; test/cb3-*.test.js; off = 0.4.4-cb2 exactly): todoBeforeWrite (on unless the todo option is):
+  // todowrite in the model's tool list again, and in the current task (one task, or each task of a task list) a file change is refused
+  // until a todowrite with an open item was made for that task (core.writeGate); 0.4.3-2's step lists (a task list's step-list line,
+  // the per-task list, the summary's list) and the single path's end check come with it; start_single_task's reply stays B2's.
+  const todo = options.todo === true;
+  const writeGate = !todo && options.todoBeforeWrite !== false;
+  // 0.4.4-cb3.1: bashWriteGate (on with the gate): a bash command that changes a file (core.bashWrites) is gated as a write too
+  // 0.4.4-cb4 (candidate B4, cand-1203b4; test/cb4-*.test.js; off = 0.4.4-cb3.1 exactly): investigateFirst (on with the gate): the protocol
+  // up front -- investigate (for a bug, the underlying cause), then the step list, writes refused until it -- after start_single_task's
+  // reply and as each filed task's step-list line, and a refusal that says nothing was changed
+  const todoShown = todo || writeGate;                                   // todowrite in the list, the todo texts and hooks on
+  const gateOn = options.leanTools !== false && options.startGate !== false && options.choiceGate !== false;   // start_multi_task is there to show them
   const features = mode === "focus" ? { file_map: options.fileMap !== false, test_rule: options.testRule !== false,
                                         requirements_check: options.requirementsCheck !== false,
                                         implicit_tasks: options.implicitTasks !== false, compaction_anchor: options.compactionAnchor !== false,
-                                        step_lists: options.stepLists !== false, request_words: options.requestWords !== false,
+                                        step_lists: todoShown && options.stepLists !== false, request_words: options.requestWords !== false,
                                         planner_notes: options.plannerNotes !== false,
                                         done_notes: options.doneNotes !== false, notes_any_task: options.notesAnyTask !== false,
                                         start_gate: options.startGate !== false, lean_tools: options.leanTools !== false,
                                         interactive_answers: options.interactiveAnswers !== false, typed_first_message: options.typedFirstMessage !== false,
                                         task_wording: options.taskWording !== false, file_first: options.fileFirst !== false,
                                         final_report: options.finalReport !== false, choice_gate: options.choiceGate !== false,
-                                        single_todo_first: options.singleTodoFirst !== false, single_todo_end_check: options.singleTodoEndCheck !== false,
-                                        choice_one_task: options.choiceOneTask !== false } : null;
+                                        single_todo_first: todo && options.singleTodoFirst !== false, single_todo_end_check: todoShown && options.singleTodoEndCheck !== false,
+                                        choice_one_task: options.choiceOneTask !== false,
+                                        todo_off: !todoShown, hide_tools: gateOn && options.hideTools !== false, single_inert: gateOn && options.singleInert !== false, short_bash: options.shortBash !== false,
+                                        plan_line: gateOn && !todo && options.planLine !== false,
+                                        short_close: gateOn && options.shortClose !== false && options.requirementsCheck !== false && options.finalReport !== false,
+                                        single_check: gateOn && options.singleInert !== false && options.singleCheck === true,
+                                        todo_before_write: writeGate, bash_write_gate: writeGate && options.bashWriteGate !== false,
+                                        investigate_first: writeGate && options.investigateFirst !== false,
+                                        two_step_close: gateOn && options.shortClose === false && options.twoStepClose !== false && options.requirementsCheck !== false && options.finalReport !== false } : null;
   const featureList = features ? [...(features.file_map ? ["file-map"] : []), ...(features.test_rule ? ["test-rule"] : []),
                                   ...(features.requirements_check ? ["requirements-check"] : []),
                                   ...(features.implicit_tasks ? ["implicit-tasks"] : []), ...(features.compaction_anchor ? ["compaction-anchor"] : []),
@@ -201,7 +233,13 @@ export const TaskDriver = async (input, options = {}) => {
                                   ...(features.task_wording ? ["task-wording"] : []), ...(features.file_first ? ["file-first"] : []),
                                   ...(features.final_report ? ["final-report"] : []), ...(features.choice_gate ? ["choice-gate"] : []),
                                   ...(features.single_todo_first ? ["single-todo-first"] : []), ...(features.single_todo_end_check ? ["single-todo-end-check"] : []),
-                                  ...(features.choice_one_task ? ["choice-one-task"] : [])] : [];
+                                  ...(features.choice_one_task ? ["choice-one-task"] : []),
+                                  ...(features.todo_off ? ["todo-off"] : []), ...(features.hide_tools ? ["hide-tools"] : []),
+                                  ...(features.single_inert ? ["single-inert"] : []), ...(features.short_bash ? ["short-bash"] : []),
+                                  ...(features.two_step_close ? ["two-step-close"] : []),
+                                  ...(features.plan_line ? ["plan-line"] : []), ...(features.short_close ? ["short-close"] : []),
+                                  ...(features.single_check ? ["single-check"] : []), ...(features.todo_before_write ? ["todo-before-write"] : []),
+                                  ...(features.bash_write_gate ? ["bash-write-gate"] : []), ...(features.investigate_first ? ["investigate-first"] : [])] : [];
   const continueTexts = Array.isArray(options.continueTexts) ? options.continueTexts.filter((x) => typeof x === "string" && x.trim()) : [];
   log({ event: "loaded", mode, delivery, version: core.VERSION, ...opts, ...(featureList.length ? { features: featureList } : {}),
         ...(continueTexts.length ? { continue_texts: continueTexts.length } : {}) });
@@ -310,7 +348,9 @@ export const TaskDriver = async (input, options = {}) => {
     const before = s.stopped;
     const curBefore = focus ? (core.currentTask(s) || { id: 0 }).id : 0;
     const choiceBefore = focus && features.choice_gate ? (core.choiceRecord(s) || {}).choice : undefined;
-    const act = core.decide(s, opts);
+    const act = core.decide(s, focus && (features.two_step_close || features.single_check) ? { ...opts, finish: r.finish } : opts);
+    if (s.closing && s.closing.wait) { log({ event: "closing-wait", session: sid, finish: s.closing.wait }); delete s.closing.wait; }
+    if (act && /^closing-/.test(act.kind)) log({ event: act.kind.replace("closing-", "closing-step-"), session: sid, via: "followup", chars: act.text.length, ...(act.after_ms != null ? { after_ms: act.after_ms } : {}) });
     if (focus && features.choice_gate) {       // v4.3-1: a second stop without the choice proceeds as one task
       const c = core.choiceRecord(s);
       if (c && c.choice && c.choice !== choiceBefore) log({ event: "choice", session: sid, choice: c.choice, tool: c.tool, via: c.via, calls_before: c.calls_before, refused: c.refused, task: c.task });
@@ -330,8 +370,61 @@ export const TaskDriver = async (input, options = {}) => {
     if (delivery === "prompt" && client) send(sid, act.text);
   }
 
+  // ---- 0.4.4-c1: the tools the model does not see ----
+  // opencode 1.18.34 picks the newest user message (created, then id) at the top of each step, hands the same objects to
+  // messages.transform, and leaves out of the request every tool that message's `tools` sets to false. The marks are made on that
+  // object at every step, so nothing is stored, a compaction's own continue turn is covered and a later process starts right.
+  const TASK_TOOLS = Object.keys(LEAN), START_TOOLS = ["start_multi_task", "start_single_task"];
+  const hides = focus && (features.hide_tools || features.todo_off);
+  const registered = new Set();      // every tool id opencode asked a definition for
+  let config = null;                 // opencode's merged config (its permission rules, for the log)
+  function hiddenFor(sid) {
+    const child = rec(sid).child, s = child ? null : peek(sid);
+    return [...(features.hide_tools && !(s && core.listStarted(s)) ? TASK_TOOLS : []), ...(features.hide_tools && child ? START_TOOLS : []), ...(features.todo_off ? ["todowrite"] : [])];
+  }
+  function markTools(sid, msgs) {
+    let u = null;
+    for (const m of msgs) {
+      const i = m && m.info;
+      if (!i || i.role !== "user") continue;
+      const a = (i.time && i.time.created) || 0, b = (u && u.time && u.time.created) || 0;
+      if (!u || (a !== b ? a > b : i.id > u.id)) u = i;
+    }
+    if (!u) { log({ event: "hide-failed", session: sid, why: "no user message", tools: hiddenFor(sid) }); return; }
+    const hidden = hiddenFor(sid), t = { ...(u.tools || {}) };
+    for (const n of features.hide_tools ? [...TASK_TOOLS, ...START_TOOLS] : []) if (t[n] === false) delete t[n];   // ours alone: never left over from a step before the list
+    for (const n of hidden) t[n] = false;
+    if (Object.keys(t).length || u.tools) u.tools = t;
+    rec(sid).marked = hidden;
+  }
+  // which rule opencode's filter would use for this tool: the last one that names it (config, then the session's)
+  function denied(sid, name) {
+    const rules = [];
+    const p = config && config.permission;
+    if (typeof p === "string") rules.push(["*", p]);
+    else for (const [k, v] of Object.entries(p || {})) rules.push([k, typeof v === "string" ? v : (v || {})["*"]]);
+    for (const [k, v] of Object.entries((config && config.tools) || {})) rules.push([k, v === false ? "deny" : "allow"]);
+    for (const r of rec(sid).permission || []) if (r && r.pattern === "*") rules.push([r.permission, r.action]);
+    const last = rules.filter(([k, v]) => v && (k === "*" || k === name)).pop();
+    return !!last && last[1] === "deny";
+  }
+  // chat.params gets the very message opencode's filter reads, right before it: what it carries is what will be left out
+  function logTools(sid, message) {
+    const r = rec(sid), hidden = r.marked;
+    if (!hidden) return;
+    r.marked = null;
+    const off = (n) => !!(message && message.tools && message.tools[n] === false);
+    const through = hidden.filter((n) => !off(n));
+    if (through.length) log({ event: "hide-failed", session: sid, step: r.steps || 0, why: "the request's user message does not carry the marks", tools: through });
+    log({ event: "tools", session: sid, step: r.steps || 0, visible: [...registered].filter((n) => n !== "invalid" && !off(n) && !denied(sid, n)).sort(), hidden });
+  }
+
   // ---- hooks ----
   const hooks = {
+    ...(hides ? {
+      config: async (c) => { config = c || null; },
+      "chat.params": async (inp) => guard("chat.params", () => { if (inp && inp.sessionID && !["title", "compaction", "summary"].includes(inp.agent)) logTools(inp.sessionID, inp.message); }),
+    } : {}),
     event: async (arg) => guard("event", () => {
       const event = arg && arg.event;
       const p = (event && event.properties) || {};
@@ -340,6 +433,7 @@ export const TaskDriver = async (input, options = {}) => {
         case "session.updated": {
           const info = p.info;
           if (info && info.id && info.parentID) { rec(info.id).child = true; mains.delete(info.id); }
+          if (info && info.id && Array.isArray(info.permission)) rec(info.id).permission = info.permission;   // 0.4.4-c1: for the tools log
           break;
         }
         case "session.status": {
@@ -359,6 +453,7 @@ export const TaskDriver = async (input, options = {}) => {
           const info = p.info;
           if (!info || info.role !== "assistant" || !info.sessionID) break;
           const r = rec(info.sessionID);
+          r.finish = info.finish;                                  // 0.4.4-c2: how the last reply ended
           if (info.error) r.lastErr = info.error.name || "error";
           else if (info.time && info.time.completed) { r.lastErr = null; r.cycleErr = null; }
           break;
@@ -416,6 +511,7 @@ export const TaskDriver = async (input, options = {}) => {
       const sid = last && last.info && last.info.sessionID;
       if (!sid) return;
       const summarizer = compactingNow.has(sid);
+      if (hides && !summarizer) markTools(sid, msgs);          // 0.4.4-c1: before the clean slate drops messages, for sub-agents too
       if (focus && !rec(sid).child) {
         focusView(sid, msgs, summarizer ? "summarizer" : "request");
         if (!summarizer) anchorView(sid, msgs);                 // v4: never on the summarizer's own view
@@ -607,10 +703,21 @@ export const TaskDriver = async (input, options = {}) => {
     if (dirty) save(sid);
   }
   const filingNotes = new Map();   // v4.2.1: call id -> the line shown after a malformed filing call's own error
+  const inert = focus && features.single_inert;
+  const unavailable = (args) => /\bunavailable tool\b/.test(String((args && args.error) || ""));   // opencode: the name is not in the request's list
   if (focus && (features.file_map || askMode || features.file_first)) {
     hooks["tool.execute.after"] = async (inp, out) => guard("tool.after", () => {
       const sid = inp && inp.sessionID;
       if (!sid || rec(sid).child) return;
+      if (inert && inp.tool === "invalid") {    // 0.4.4-c1: a task tool that is not in the list: one line, whatever opencode's own error says
+        const meant = inp.args && typeof inp.args.tool === "string" ? inp.args.tool : "";
+        if (TASK_TOOLS.includes(meant) && unavailable(inp.args) && out && typeof out.output === "string") {
+          const s = peek(sid);
+          out.output = s && core.listStarted(s) ? core.NEXT_TEXT : core.INERT_TEXT;
+          log({ event: "inert-call", session: sid, tool: meant, undeclared: true });
+          return;
+        }
+      }
       if (filingNotes.has(inp.callID)) {      // opencode's own error (the stand-in's output) stays first
         const note = filingNotes.get(inp.callID); filingNotes.delete(inp.callID);
         if (out && typeof out.output === "string") out.output = `${out.output}\n\n${note}`;
@@ -634,7 +741,8 @@ export const TaskDriver = async (input, options = {}) => {
   }
   const takePending = (sid) => { const l = pending.get(sid) || []; pending.delete(sid); return l; };
   const focusHooks = focus ? { firstRequest, gitFiles: (s) => gitFiles(s.git || gitStart), gitStart: () => gitStart, features, takePending,
-                                seeMain, filed: (sid, s) => endPhase(sid, s, "filed"), stepKey } : null;
+                                seeMain, filed: (sid, s) => endPhase(sid, s, "filed"), stepKey, peek, child: (sid) => rec(sid).child,
+                                followups: (sid) => { const s = peek(sid); return !(askMode && s && core.quietIdle(s, modeOf(sid))); } } : null;
   if (core.drivesTasks(mode)) hooks.tool = tools({ stateFor, save, log, opts, focusHooks });
 
   // v4.2.1 (fileFirst): opencode 1.18.34 runs this right before a tool's execute, inside it (session/tools.ts: trigger
@@ -645,7 +753,7 @@ export const TaskDriver = async (input, options = {}) => {
   // parse error, then how to file: tool.execute.after) and counts as a failed filing; a malformed call of another tool is
   // refused as that tool. The 3rd refusal / failed filing also cancels the started list (event list-cancelled): from the
   // next step on the session is in the no-list state (no block, the one-line tool texts, start_task_list declines).
-  if (focus && (features.file_first || features.choice_gate) && hooks.tool) {
+  if (focus && (features.file_first || features.choice_gate || features.todo_before_write) && hooks.tool) {
     hooks["tool.execute.before"] = async (inp, out) => {
       const sid = inp && inp.sessionID;
       if (!sid || rec(sid).child) return;
@@ -654,9 +762,14 @@ export const TaskDriver = async (input, options = {}) => {
         const s = peek(sid);
         if (!s) return;
         const at = { step: stepKey(sid), args: out && out.args };
+        const late = inert && inp.tool === "invalid" && at.args && TASK_TOOLS.includes(at.args.tool) && unavailable(at.args);   // 0.4.4-c1: not a malformed filing
         verdict = (features.choice_gate ? core.choiceGate(s, inp.tool, at) || core.todoFirstGate(s, inp.tool, at) : null)
-          || core.fileFirstGate(s, inp.tool, at);   // v4.3-1: the choice first, then (single) the todo list first
-        if (!verdict) return;
+          || (late ? null : core.fileFirstGate(s, inp.tool, at))   // v4.3-1: the choice first, then (single) the todo list first
+          || (features.todo_before_write ? core.writeGate(s, inp.tool, at) : null);   // 0.4.4-cb3: the task's step list before its first change
+        if (!verdict) {
+          if (features.todo_before_write && inp.tool === "todowrite" && core.noteTodoWrite(s, at.args && at.args.todos)) save(sid);   // 0.4.4-cb3: it runs
+          return;
+        }
         if (verdict.pass) { save(sid); log({ session: sid, ...verdict.event }); verdict = null; return; }   // the first todowrite: it runs
         const r = verdict.failed || verdict;
         save(sid);
@@ -674,10 +787,11 @@ export const TaskDriver = async (input, options = {}) => {
   // the tool's id. Until the session has started a task list the task tools get one-line descriptions (the full ones are
   // what they are registered with). The session: the one main session this process has seen (`opencode run` serves one);
   // with more than one, which one this step is for is unknown, so the short texts (the task context carries the rules).
+  let leanHook = null;
   if (focus && features.lean_tools && hooks.tool) {
     let ambiguous = false;
     const leanText = (id) => (features.choice_gate && LEAN_CHOICE[id]) || LEAN[id];   // v4.3-1: the list is started with start_multi_task
-    hooks["tool.definition"] = async (inp, out) => guard("tool.definition", () => {
+    leanHook = (inp, out) => {
       const id = inp && inp.toolID;
       if (!out || !Object.prototype.hasOwnProperty.call(LEAN, id) || !hooks.tool[id]) return;
       if (mains.size > 1) {
@@ -689,6 +803,30 @@ export const TaskDriver = async (input, options = {}) => {
       const s = sid ? peek(sid) : null;
       if (s && core.listStarted(s)) return;   // started: the registered (full) description
       out.description = leanText(id);
+    };
+  }
+  // 0.4.4-c1 (as 4.3-4): descriptions only, and constant for the session: the task tools' are empty (their texts are in
+  // start_multi_task's reply), bash's is the short one. One log line per text and process shows it never changed.
+  const seenText = new Set(), unmatched = new Set();
+  const constant = (id, out) => {
+    if (features.hide_tools && Object.prototype.hasOwnProperty.call(LEAN, id) && hooks.tool && hooks.tool[id]) return "";
+    if (!features.short_bash || id !== "bash") return null;
+    const t = core.shortBash(out.description);
+    if (t === null && !unmatched.has(id)) { unmatched.add(id); log({ event: "trim-unmatched", tool: id, chars: String(out.description || "").length }); }
+    return t;
+  };
+  if (leanHook || hides || (focus && features.short_bash)) {
+    hooks["tool.definition"] = async (inp, out) => guard("tool.definition", () => {
+      const id = inp && inp.toolID;
+      if (hides && id) registered.add(String(id));
+      const t = focus && out && (features.hide_tools || features.short_bash) ? constant(id, out) : null;
+      if (t !== null) {
+        out.description = t;
+        const sha = crypto.createHash("sha256").update(t).digest("hex").slice(0, 12);
+        if (!seenText.has(id + sha)) { seenText.add(id + sha); log({ event: "tool-text", tool: id, chars: t.length, sha }); }
+        return;
+      }
+      if (leanHook) leanHook(inp, out);
     });
   }
   return hooks;
@@ -749,6 +887,8 @@ function tools({ stateFor, save, log, opts, focusHooks }) {
     if (b) log({ event: "boundary", session: sid, n: b.n, task: b.task, by: "tool" });
     return r.output;
   };
+  // 0.4.4-c2: whether this session's idle can carry step 2
+  const closeOpts = (ctx) => (focus && focusHooks.features.two_step_close && ctx && ctx.sessionID ? { ...opts, followups: focusHooks.followups(ctx.sessionID) } : opts);
   const str = (description) => ({ type: "string", description });
   const id = { type: "integer", description: "The task's number in the task list." };
   // v4.2.2 (finalReport): the handoff is what the remaining tasks need; what the user reads at the end goes in the report
@@ -787,7 +927,12 @@ function tools({ stateFor, save, log, opts, focusHooks }) {
   // v4.3-1 (choiceGate): the two start tools in place of start_task_list; their descriptions are the v4.3 start-choice
   // trial's, verbatim. start_multi_task = start_task_list (its result, the started list); start_single_task = no list.
   const choosing = focus && !!focusHooks.features.start_gate && !!focusHooks.features.choice_gate;
-  const choice = (which) => async (_args, ctx) => run(ctx, (s) => core.startChoice(s, which, { step: ctx && ctx.sessionID ? focusHooks.stepKey(ctx.sessionID) : undefined }));
+  const choice = (which) => async (_args, ctx) => run(ctx, (s) => {
+    const r = core.startChoice(s, which, { step: ctx && ctx.sessionID ? focusHooks.stepKey(ctx.sessionID) : undefined });
+    // 0.4.4-c1 (hideTools): the reply that starts the list carries the six tools' full texts
+    if (!focusHooks.features.hide_tools || ![r.event, ...(r.also || [])].some((e) => e && e.event === "started")) return r;
+    return { ...r, output: `${r.output}\n\n${core.TASK_TOOLS_HEAD}\n${Object.keys(LEAN).map((k) => `- ${k}: ${table[k].description}`).join("\n")}` };
+  });
   const start = choosing ? {
     start_multi_task: {
       description: "Call this before you start working when the user's request is multiple discrete tasks that can be split up and worked on sequentially.",
@@ -807,7 +952,7 @@ function tools({ stateFor, save, log, opts, focusHooks }) {
       execute: async (_args, ctx) => run(ctx, (s) => core.startTaskList(s)),
     },
   } : {};
-  return {
+  const table = {
     ...start,
     file_tasks: {
       description: words && tw
@@ -877,7 +1022,7 @@ function tools({ stateFor, save, log, opts, focusHooks }) {
       ? {
         description: FINISH_REPORT,
         args: { id, handoff, report },
-        execute: async (args, ctx) => run(ctx, (s) => core.finishTask(s, args && args.id, undefined, opts, args && args.handoff, args && args.report)),
+        execute: async (args, ctx) => run(ctx, (s) => core.finishTask(s, args && args.id, undefined, closeOpts(ctx), args && args.handoff, args && args.report)),
       }
       : focus
       ? {
@@ -894,7 +1039,7 @@ function tools({ stateFor, save, log, opts, focusHooks }) {
       ? {
         description: "Mark a task as one that cannot be done, with the reason, a handoff for the remaining tasks and a report for the final summary. Returns the next task.",
         args: { id, reason: str("Why it cannot be done."), handoff, report },
-        execute: async (args, ctx) => run(ctx, (s) => core.giveUpTask(s, args && args.id, args && args.reason, opts, args && args.handoff, args && args.report)),
+        execute: async (args, ctx) => run(ctx, (s) => core.giveUpTask(s, args && args.id, args && args.reason, closeOpts(ctx), args && args.handoff, args && args.report)),
       }
       : focus
       ? {
@@ -913,4 +1058,18 @@ function tools({ stateFor, save, log, opts, focusHooks }) {
       execute: async (_args, ctx) => run(ctx, (s) => core.listTasks(s)),
     },
   };
+  // 0.4.4-c1 (singleInert): outside a task list these tools answer one line; nothing is read into or written to the session's state
+  if (focus && focusHooks.features.single_inert) {
+    for (const k of Object.keys(LEAN)) {
+      const real = table[k].execute;
+      table[k].execute = async (args, ctx) => {
+        const sid = ctx && ctx.sessionID;
+        const line = core.inertReply(sid && !focusHooks.child(sid) ? focusHooks.peek(sid) : null, k, args && args.id);
+        if (line === null) return real(args, ctx);
+        log({ event: "inert-call", session: sid || null, tool: k });
+        return line;
+      };
+    }
+  }
+  return table;
 }

@@ -16,7 +16,7 @@ const fresh = (extra = { task_wording: true, file_first: true }) => {
 };
 
 test("0.4.2.1: its two features sit on the state only when on, so with them off the state is 0.4.2's", () => {
-  assert.equal(core.VERSION, "0.4.3-2");   // 0.4.2-3 (v4.2.2) adds final_report, off here (core features are opt-in)
+  assert.equal(core.VERSION, "0.4.4");   // 0.4.2-3 (v4.2.2) adds final_report, off here (core features are opt-in)
   const off = core.newState("ses_c", "focus", ALL);
   assert.equal("file_first" in off, false);
   assert.equal("task_wording" in off.features, false);

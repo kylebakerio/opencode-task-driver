@@ -4,7 +4,7 @@
 // Every string in this file that starts with a capital letter and ends up in a tool result, the system prompt or a
 // follow-up prompt is visible to the model. Keep it plain workflow language.
 
-export const VERSION = "0.4.3-2";
+export const VERSION = "0.4.4";
 
 export const DEFAULTS = Object.freeze({
   maxNudgesPerTask: 2,   // follow-up prompts for one task before it is set aside as unfinished
@@ -77,17 +77,32 @@ const V422_KEYS = ["final_report"];
 const V431_KEYS = ["choice_gate", "single_todo_first", "single_todo_end_check"];
 // 0.4.3-2 (v4.3-2): kept only when on, so with it off the state (and everything shown) is 0.4.3-1's
 const V432_KEYS = ["choice_one_task"];
+// 0.4.4-c1: kept only when on, so at 0.4.3-2's values the state (and everything shown) is 0.4.3-2's. todo_off: the todo option is off
+const C1_KEYS = ["todo_off", "hide_tools", "single_inert", "short_bash"];
+// 0.4.4-c2: kept only when on, so with it off the state (and everything shown) is 0.4.4-c1's
+const C2_KEYS = ["two_step_close"];
+// 0.4.4-cb: kept only when on, so with the three off the state (and everything shown) is 0.4.4-c2's
+const CB_KEYS = ["plan_line", "short_close", "single_check"];
+// 0.4.4-cb3: kept only when on, so with it off the state (and everything shown) is 0.4.4-cb2's
+const CB3_KEYS = ["todo_before_write", "bash_write_gate"];   // 0.4.4-cb3.1: bash_write_gate
+// 0.4.4-cb4: kept only when on, so with it off the state (and everything shown) is 0.4.4-cb3.1's
+const CB4_KEYS = ["investigate_first"];
 export function setFeatures(state, features) {
   const on = (k) => !!(features && features[k]);
   const f = { file_map: on("file_map"), test_rule: on("test_rule"), requirements_check: on("requirements_check") };
   const v4 = { implicit_tasks: on("implicit_tasks"), compaction_anchor: on("compaction_anchor"), step_lists: on("step_lists"), request_words: on("request_words") };
-  if (Object.values(v4).some(Boolean) || on("planner_notes") || V42_KEYS.some(on) || V421_KEYS.some(on) || V422_KEYS.some(on) || V431_KEYS.some(on) || V432_KEYS.some(on)) Object.assign(f, v4);
+  if (Object.values(v4).some(Boolean) || on("planner_notes") || V42_KEYS.some(on) || V421_KEYS.some(on) || V422_KEYS.some(on) || V431_KEYS.some(on) || V432_KEYS.some(on) || C1_KEYS.some(on) || C2_KEYS.some(on) || CB_KEYS.some(on) || CB3_KEYS.some(on) || CB4_KEYS.some(on)) Object.assign(f, v4);
   if (on("planner_notes")) f.planner_notes = true;
   for (const k of V42_KEYS) if (on(k)) f[k] = true;
   for (const k of V421_KEYS) if (on(k)) f[k] = true;
   for (const k of V422_KEYS) if (on(k)) f[k] = true;
   for (const k of V431_KEYS) if (on(k)) f[k] = true;
   for (const k of V432_KEYS) if (on(k)) f[k] = true;
+  for (const k of C1_KEYS) if (on(k)) f[k] = true;
+  for (const k of C2_KEYS) if (on(k)) f[k] = true;
+  for (const k of CB_KEYS) if (on(k)) f[k] = true;
+  for (const k of CB3_KEYS) if (on(k)) f[k] = true;
+  for (const k of CB4_KEYS) if (on(k)) f[k] = true;
   if (state.mode === "focus" && Object.values(f).some(Boolean)) state.features = f;
   else delete state.features;
   return state;
@@ -102,7 +117,13 @@ const requirementsCheckOn = (state) => featureOn(state, "requirements_check");
 // tool definitions; the planning block stays 0.3.2's)
 const implicitOn = (state) => featureOn(state, "implicit_tasks");
 const anchorOn = (state) => featureOn(state, "compaction_anchor");
-const stepsOn = (state) => featureOn(state, "step_lists");
+// 0.4.4-c1: THE TODO SEAM. Every text and hook about opencode's todo list asks todoOn first (stepsOn, todoFirstOn, todoEndOn, the
+// single reply, the post-summary ask; the adapter hides todowrite). Off by default (the adapter's `todo` option); docs/todo-mode.md
+// says what a later todo mode should be. On: 0.4.3-2's todo behaviour.
+const todoOn = (state) => !featureOn(state, "todo_off");
+// 0.4.4-c1 (single_inert): the six task-list tools do nothing outside a task list, and a one-task request never gets the closing request
+const inertOn = (state) => choiceOn(state) && featureOn(state, "single_inert");
+const stepsOn = (state) => featureOn(state, "step_lists") && todoOn(state);
 const hasFiled = (state) => state.tasks.some((t) => !t.implicit);
 // v4.1 (0.4.1): planner_notes -- a filed task may carry the model's notes from a first look at the code (file_tasks'
 // optional `notes`), kept apart from its text and shown, labelled as not verified, in that task's context only
@@ -153,8 +174,8 @@ const choiceOn = (state) => featureOn(state, "choice_gate") && featureOn(state, 
 // per step; the CHOICE_LIMIT-th strike lets it go on ("todo_skipped"). single_todo_end_check -- a stop on a one-task request
 // (single or no_choice) while its todo list has items not completed gets a follow-up naming them, at most TODO_CHECKS per
 // session (it replaces the v4 step-list follow-up there). The multi path has neither: its tasks have their own flow.
-const todoFirstOn = (state) => choiceOn(state) && featureOn(state, "single_todo_first");
-const todoEndOn = (state) => choiceOn(state) && featureOn(state, "single_todo_end_check") && featureOn(state, "step_lists");
+const todoFirstOn = (state) => choiceOn(state) && featureOn(state, "single_todo_first") && todoOn(state);
+const todoEndOn = (state) => choiceOn(state) && featureOn(state, "single_todo_end_check") && stepsOn(state);
 // v4.2: the model has started a task list (start_task_list, file_tasks or add_task), or filed one
 export function listStarted(state) { return !!(state && (state.started || hasFiled(state))); }
 
@@ -528,7 +549,11 @@ export function compactionContext(state) {
 
 // v4.2.2 (final_report): the closing request's last line, in place of "Then stop."
 export const FINAL_SUMMARY = "Then end with your final summary for the user: build it from the tasks' reports in the task context, brought up to date with anything this last step found or changed.";
+// 0.4.4-cb (short_close; Kyle 12-01): the closing request of a filed list is this one message (both routes)
+export const SHORT_CLOSE = "Run the project's tests once and fix what your changes broke. Then give your final summary, built from the tasks' reports.";
+const shortCloseOn = (state) => featureOn(state, "short_close") && requirementsCheckOn(state) && reportOn(state);
 function finalPassText(state) {
+  if (shortCloseOn(state)) return `${closing1(state).split("\n")[0]}\n${SHORT_CLOSE}`;
   const text = finalPassBase(state);
   return reportOn(state) ? text.replace(/ Then stop\.$/, ` ${FINAL_SUMMARY}`) : text;
 }
@@ -554,11 +579,42 @@ function finalPassBase(state) {
 
 function err(msg) { return { output: `Error: ${msg}`, event: { event: "tool-error", error: msg } }; }
 
+// 0.4.4-c2 (two_step_close; Kyle 11-30): the closing request is two turns. Step 1 (check the request against the changes) as the last
+// task closes, or as a follow-up when the last open task is set aside; step 2 (the tests, then the summary) is a follow-up of its
+// own, decided once, at the first normal stop after step 1 reached the model. opts.followups false (a session whose idle gets no
+// follow-up: the user is there): the one message. state.closing {step, via, at, delivered, shown, at2}: in the state file, so a
+// compaction or another process between the steps changes nothing; a step that is not delivered is never decided again.
+export const CLOSING_2 = "Run the project's full test suite (and any build or lint step, or the closest equivalent) once, and fix anything the changes broke. Then give your final summary for the user: build it from the tasks' reports in the task context, brought up to date with anything found or changed since.";
+const twoStepOn = (state, opts) => featureOn(state, "two_step_close") && requirementsCheckOn(state) && reportOn(state) && !(opts && opts.followups === false);
+function closing1(state) {
+  const c = (s) => state.tasks.filter((t) => t.status === s).length;
+  const parts = [`${c("done")} done`, ...(c("given_up") ? [`${c("given_up")} given up`] : []), ...(c("unfinished") ? [`${c("unfinished")} set aside unfinished`] : [])];
+  return `All tasks are closed (${parts.join(", ")}).\nWhich requirement or example of the original request is not covered yet? Re-read the request${state.request ? " (it is in the task context)" : ""}, check each one against the changes, and fix any gap you find. If there is none, answer "none".`;
+}
+const CAPPED = Object.freeze(["length", "content-filter", "error"]);   // how a reply ended other than by the model stopping
+function closing2(state, opts) {
+  const c = state.closing;
+  if (!c || c.step !== 1 || !c.delivered || currentTask(state) || closesOneTask(state)) return null;
+  if (CAPPED.includes(opts.finish)) { c.wait = opts.finish; return null; }
+  if (capReached(state, opts)) return null;
+  state.prompts += 1; c.step = 2; c.at2 = Date.now();
+  return { kind: "closing-2", text: CLOSING_2, after_ms: c.at2 - c.at };
+}
+// the closing-step-1 event of the tool call that just closed the last task (once)
+function closingOpened(state) {
+  const c = state.closing;
+  if (!c || !c.fresh) return [];
+  delete c.fresh;
+  return [{ event: "closing-step-1", via: "tool", chars: closing1(state).length }];
+}
+
 function nextAfterClose(state, opts) {
   const cur = currentTask(state);
   if (cur) return `${taskText(state, cur, "Next: task")}\n\nWork on this task now. ${workRules(state)}`;
+  if (closesOneTask(state)) return "Continue with the request.";
   if (state.final_pass == null && { ...DEFAULTS, ...opts }.finalPass) {
     state.final_pass = "tool";
+    if (twoStepOn(state, opts)) { state.closing = { step: 1, via: "tool", at: Date.now(), delivered: true, shown: false, at2: null, fresh: true }; return closing1(state); }
     return finalPassText(state);
   }
   return "All tasks are closed.";
@@ -684,6 +740,29 @@ export function startTaskList(state, at = Date.now(), via = "start_task_list") {
   return { output: [again ? "The task list is already started." : "Task list started.", ...startLines(state)].join("\n"), event: { event: again ? "start-again" : "started", via } };
 }
 
+// 0.4.4-c1 (short_bash): opencode's bash described in 900 to 1,000 characters, with the values opencode 1.18.34 wrote into its own text
+// (shell, OS, timeout, output limits, scratch directory). Checked on the real binary: a background command without both streams sent
+// to a file holds the call until it ends; with them the call returns at once and the process lives on. null: a text this does not
+// know (another opencode, another shell family): the caller leaves the description as it is.
+export function shortBash(text) {
+  const t = String(text || "");
+  const os = t.match(/^Be aware: OS: ([^,\n]+), Shell: ([^\n]+)$/m), time = t.match(/will time out after (\d+)ms\./);
+  const out = t.match(/If the output exceeds (\d+) lines or (\d+) bytes, it will be truncated and the full output will be written to a file\./);
+  const tmp = t.match(/^Use `([^`\n]+)` for temporary work outside the workspace\./m);
+  if (!/^Executes a given bash command /.test(t) || !/^All commands run in the current working directory by default\. Use the `workdir` parameter/m.test(t) || !os || !time || !out || !tmp) return null;
+  return [
+    `Runs a command in ${os[2].trim()} on ${os[1].trim()}, in the project's working directory. To run it in another directory, set \`workdir\` (no \`cd\`).`,
+    `A command is stopped after ${time[1]} ms; for one that needs longer, set \`timeout\` (in milliseconds).`,
+    `Run a server, a watcher or a long job in the background with all its output in a file, for example \`npm run dev > ${tmp[1]}/dev.log 2>&1 &\`, and read the file to see how it is doing. In the foreground, or in the background without that redirect, the call waits for it until the timeout.`,
+    `Output over ${out[1]} lines or ${out[2]} bytes is cut, and all of it is saved to a file you can read or grep, so there is no need to cut it with head or tail.`,
+    `${tmp[1]} is for temporary files outside the workspace: it exists and needs no permission.`,
+    "Commands that do not depend on each other can be separate calls in one message.",
+    "For files, prefer the file tools: read, edit, write, glob and grep.",
+  ].join("\n");
+}
+// hide_tools: the heading over the task tools' full texts in start_multi_task's reply (4.3-4's)
+export const TASK_TOOLS_HEAD = "The task tools:";
+
 // v4.3-1 (choice_gate): the forced start choice. The wording is the v4.3 start-choice trial's wording A, verbatim.
 export const CHOICE_GATE = "Before you start working, call one of these two tools: if the user's request is multiple discrete tasks that can be " +
   "split up and worked on sequentially, call start_multi_task(); otherwise, if it is one task (even if it may have many sub-tasks " +
@@ -706,6 +785,25 @@ export const TODO_GUIDE = [
   "In a long session, earlier context may be replaced by a summary. The todo list carries over, so keep it current.",
 ].join("\n");
 export const SINGLE_TEXT = TODO_GUIDE;
+export const SINGLE_ACK = "Noted: work on the request as one task.";          // 0.4.4-c1 (todo off): start_single_task's whole reply
+// 0.4.4-cb (plan_line; Kyle 12-01, he may reword it): start_single_task's whole reply instead (todo off)
+export const SINGLE_PLAN = "Noted: work on the request as one task.";
+const planLineOn = (state) => choiceOn(state) && featureOn(state, "plan_line");
+// 0.4.4-cb (single_check, off by default): one last check after the final message of a request worked as one task
+export const SINGLE_CHECK = "One last check: compare each requirement of the request with your changes. Fix only a gap you find and make no other changes, then give your final message.";
+export const INERT_TEXT = "Not run: this request is worked as one task.";       // 0.4.4-c1 (single_inert): a task-list tool outside a task list
+export const NEXT_TEXT = "Not run: this tool is available from your next message on.";   // ... called in the response that started the list
+// the one-line answer to a task-list tool that has nothing to act on, or null (the tool runs): no list started or filed for the
+// session (a one-task request, a cancelled list, a sub-agent's session: no state), or finish / give up on a request that is itself one task
+export function inertReply(state, tool, id) {
+  if (!state) return INERT_TEXT;
+  if (!inertOn(state)) return null;
+  if (!listStarted(state)) return INERT_TEXT;
+  if (tool === "finish_task" || tool === "give_up_task") { const t = taskById(state, id); if (t && t.implicit) return INERT_TEXT; }
+  return null;
+}
+// the closing request is for a filed list: never for a request worked as one task, however that came to be closed
+const closesOneTask = (state) => inertOn(state) && (!hasFiled(state) || !!(state.tasks[state.tasks.length - 1] || {}).implicit);
 // single_todo_first: a call before the first todowrite; the CHOICE_LIMIT-th strike lets the task go on without the list
 export const TODO_FIRST_REFUSED = "Not run: before anything else, write your todo list for this task with todowrite.";
 export const TODO_SKIP_TEXT = "Not run: go on with the task without the todo list. Make this call again to run it.";
@@ -772,7 +870,9 @@ export function startChoice(state, which, { step, at = Date.now() } = {}) {
     Object.assign(c, { choice: which, tool, via: "tool", step: step ?? null, at });
     if (which !== "multi") {
       if (todoFirstOn(state)) c.todo_first = { written: false, skipped: false, refused: 0, refused_calls: 0, refused_tools: [], strike_step: null };
-      return { output: SINGLE_TEXT, event: decided(c) };
+      if (todoOn(state) && !writeGateOn(state)) return { output: SINGLE_TEXT, event: decided(c) };
+      const ack = planLineOn(state) ? SINGLE_PLAN : SINGLE_ACK;   // 0.4.4-cb3: B2's reply; 0.4.4-cb4: the protocol after it
+      return { output: investigateOn(state) ? `${ack} ${INVESTIGATE_SINGLE}` : ack, event: decided(c) };
     }
     const r = startTaskList(state, at, "start_multi_task");
     return { output: r.output, event: decided(c), also: [r.event] };
@@ -830,11 +930,331 @@ function todoEndFollowup(state, cur, opts) {
   state.prompts += 1;
   return { kind: "todo-check", task: cur.id, n: open.length, text: todoCheckText(open) };
 }
+// 0.4.4-cb3 (todo_before_write; Kyle 12-03: "lets try making it required before writes for both singles and composites"): in the
+// current task -- a request worked as one task, or the current task of a task list -- a file-changing call (WRITE_TOOLS) is refused
+// until a todowrite with an open item (pending / in_progress) was made for this task; an earlier task's list does not count (each task
+// has its own write_gate). Reading, searching, commands, todowrite and the driver's tools are never refused here. One strike per step;
+// the CHOICE_LIMIT-th strike lets its call run ("skipped", 4.3-2's todo_skipped). Not before the choice or between start_multi_task and
+// filing (those gates' turn), not with no current task (every task closed). The todowrite call itself (noteTodoWrite, from the
+// adapter's tool.execute.before) and the todo.updated event (noteTodos) both mark the list, so a list and a change in one response pass.
+// 0.4.4-cb3.1 (bash_write_gate; ai-5b 12-03: Inkling changes files through bash -- 83 of 96 Inkling runs wrote ONLY through bash, so
+// the cb3 gate never fired for it; Kyle's spec is "required before writes"): a bash call that changes a file counts as a write for the
+// write gate. bashWrites(command, workdir) -> null (no change seen) | a short reason (logged with the gate's events). Conservative, so a
+// read, a search or a test / build run is never refused: what counts as a change, after a small shell lexer (quotes, escapes, comments,
+// ; && || | & ( ), redirections, heredocs, here-strings, $( ) and backticks, which are checked too):
+//   - an output redirection (> >> >| &> &>>) to a path that is not /dev/null, /dev/stdout, /dev/stderr, /dev/tty, /dev/fd/N, an fd
+//     (2>&1, >&2), or under /tmp, /var/tmp, /dev/shm or $TMPDIR (a heredoc << and a here-string <<< are input, never a write);
+//   - sed -i / --in-place (any short-option cluster with i), perl -i (in a cluster of argument-less switches), tee, patch (not
+//     --dry-run), cp / mv / install / ln / rsync onto a non-/tmp destination (mv: also from a non-/tmp source), rm / touch / truncate /
+//     rmdir / unlink / shred on a non-/tmp operand, dd of=, find -delete or -exec <a write>, prettier / biome --write, eslint --fix;
+//   - git apply (not --check / --stat), am, restore, rm, mv, merge, rebase, cherry-pick, revert, pull, switch, checkout with a path or
+//     -- (not -b / -B / --orphan alone), reset --hard, clean -f, stash (no subcommand, push, pop, apply, save);
+//   - bash / sh -c and eval (their text, recursively); sudo, env, timeout, nohup, xargs (its files come from stdin) and the like are
+//     looked through; if / then / do / ! ... are skipped;
+//   - an interpreter (python*, node, deno, bun, ruby, perl, php) given its script on the command line (-c, -e, --eval, -p, -r) or on
+//     stdin (no script file, or "-": the heredoc / here-string) whose text has a write call: open(..., 'w' | 'a' | 'x' | '+' ...) or
+//     mode=, .write_text / .write_bytes, shutil.copy* / move / rmtree, os.rename / replace / remove / unlink / rmdir / truncate,
+//     Path(...).unlink / rename / touch, .unlink(, fileinput inplace=True; writeFile(Sync) / appendFile(Sync) / createWriteStream /
+//     rename / rm / unlink / copyFile / cp (fs, fs.promises, Deno, Bun.write); File.write / IO.write / FileUtils (ruby); open with '>'
+//     / unlink / rename / $^I (perl); file_put_contents / fopen w (php). A line naming a /tmp path is left out, and so is a script
+//     run from a /tmp directory with no absolute path outside /tmp in it. A script FILE (python3 fix.py) is not read: not counted.
+// The directory: the bash tool's workdir, then each `cd` (a relative path under a /tmp directory is a scratch file).
+const BASH_WRITES = (() => {
+  // ---- the shell: a small lexer (quotes, escapes, comments, operators, redirections, heredocs, $( ), backticks) ----
+  const SAFE_DEV = /^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/;
+  const TMP = /^(\/tmp|\/var\/tmp|\/dev\/shm)(\/|$)/;
+  const INTERP = /^(python(\d+(\.\d+)?)?|node|nodejs|deno|bun|ruby|perl|php)$/;
+  const SKIP_WORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time", "fi", "done", "esac", "in"]);
+  const WRAPPERS = new Set(["sudo", "nohup", "command", "exec", "builtin", "nice", "ionice", "stdbuf", "env", "timeout", "time", "xargs", "unbuffer", "chronic", "flock"]);
+
+  // split a command line into simple commands: [{words: [string], quoted: [bool], redirs: [{op, fd, target}], heredocs: [body], subs: [text]}]
+  function lex(src) {
+    const cmds = []; let cur = newCmd(); let word = null, wq = false; const pendingDocs = [];
+    function newCmd() { return { words: [], quoted: [], redirs: [], heredocs: [], herestrings: [], subs: [] }; }
+    const endWord = () => { if (word !== null) { if (cur.pendingRedir) { cur.pendingRedir.target = word; cur.pendingRedir.quoted = wq; cur.redirs.push(cur.pendingRedir); cur.pendingRedir = null; } else if (cur.pendingDoc) { pendingDocs.push({ cmd: cur, delim: word, strip: cur.pendingDoc.strip }); cur.pendingDoc = null; } else if (cur.pendingHereStr) { cur.herestrings.push(word); cur.pendingHereStr = false; } else { cur.words.push(word); cur.quoted.push(wq); } } word = null; wq = false; };
+    const endCmd = () => { endWord(); if (cur.words.length || cur.redirs.length || cur.heredocs.length || pendingDocs.some((d) => d.cmd === cur)) cmds.push(cur); cur = newCmd(); };
+    const add = (s) => { word = (word || "") + s; };
+    let i = 0; const n = src.length;
+    // the matching end of $( ... ) / ` ... ` from i (just after the opener)
+    const closeParen = (j) => { let depth = 1; while (j < n) { const c = src[j]; if (c === "\\") { j += 2; continue; } if (c === "'") { const k = src.indexOf("'", j + 1); j = k < 0 ? n : k + 1; continue; } if (c === '"') { j++; while (j < n && src[j] !== '"') { if (src[j] === "\\") j++; j++; } j++; continue; } if (c === "(") depth++; else if (c === ")" && --depth === 0) return j; j++; } return n; };
+    while (i < n) {
+      const c = src[i];
+      if (c === "\\") { if (src[i + 1] === "\n") { i += 2; continue; } add(src[i + 1] || ""); wq = true; i += 2; continue; }
+      if (c === "'") { const k = src.indexOf("'", i + 1); add(src.slice(i + 1, k < 0 ? n : k)); wq = true; i = k < 0 ? n : k + 1; continue; }
+      if (c === "$" && src[i + 1] === "'") { let j = i + 2, s = ""; while (j < n && src[j] !== "'") { if (src[j] === "\\") { s += src[j + 1] === "n" ? "\n" : src[j + 1]; j += 2; } else s += src[j++]; } add(s); wq = true; i = j + 1; continue; }
+      if (c === '"') { let j = i + 1, s = ""; while (j < n && src[j] !== '"') { if (src[j] === "\\" && '"\\$`\n'.includes(src[j + 1])) { s += src[j + 1]; j += 2; continue; } if (src[j] === "$" && src[j + 1] === "(") { const e = closeParen(j + 2); cur.subs.push(src.slice(j + 2, e)); s += "$(...)"; j = e + 1; continue; } s += src[j++]; } add(s); wq = true; i = j + 1; continue; }
+      if (c === "$" && src[i + 1] === "(" && src[i + 2] !== "(") { const e = closeParen(i + 2); cur.subs.push(src.slice(i + 2, e)); add("$(...)"); i = e + 1; continue; }
+      if (c === "`") { const k = src.indexOf("`", i + 1); cur.subs.push(src.slice(i + 1, k < 0 ? n : k)); add("`...`"); i = k < 0 ? n : k + 1; continue; }
+      if (c === "#" && word === null) { while (i < n && src[i] !== "\n") i++; continue; }
+      if (c === "\n") {
+        endCmd();
+        i++;
+        for (const d of pendingDocs.splice(0)) {   // heredoc bodies start on the next line
+          const lines = []; let found = false;
+          while (i < n) { let e = src.indexOf("\n", i); if (e < 0) e = n; const line = src.slice(i, e); i = e + 1; if ((d.strip ? line.replace(/^\t+/, "") : line) === d.delim) { found = true; break; } lines.push(line); }
+          d.cmd.heredocs.push(lines.join("\n"));
+          if (!found) break;
+        }
+        continue;
+      }
+      if (c === " " || c === "\t") { endWord(); i++; continue; }
+      if (c === ";" || c === "|" || c === "&" || c === "(" || c === ")") {
+        if (c === "&" && src[i + 1] === ">") {   // &> / &>> file
+          endWord(); const op = src[i + 2] === ">" ? "&>>" : "&>"; cur.pendingRedir = { op, fd: "&" }; i += op.length; continue;
+        }
+        if (c === "&" && word !== null && /^\d*$/.test(word) && src[i - 1] === ">") { add(c); i++; continue; }
+        endCmd(); i += (src[i + 1] === c && (c === "|" || c === "&" || c === ";")) ? 2 : 1; continue;
+      }
+      if (c === ">" || c === "<") {
+        let fd = null;
+        if (word !== null && /^\d+$/.test(word) && !wq) { fd = word; word = null; } else endWord();
+        if (c === "<") {
+          if (src.startsWith("<<<", i)) { cur.pendingHereStr = true; i += 3; continue; }
+          if (src.startsWith("<<", i)) { const strip = src[i + 2] === "-"; cur.pendingDoc = { strip }; i += strip ? 3 : 2; continue; }
+          if (src[i + 1] === "(") { const e = closeParen(i + 2); cur.subs.push(src.slice(i + 2, e)); i = e + 1; continue; }   // <( ... )
+          if (src[i + 1] === "&") { i += 2; cur.pendingRedir = { op: "<&", fd }; continue; }
+          cur.pendingRedir = { op: "<", fd }; i++; continue;
+        }
+        if (src[i + 1] === "(") { const e = closeParen(i + 2); cur.subs.push(src.slice(i + 2, e)); i = e + 1; continue; }   // >( ... )
+        let op = ">"; if (src[i + 1] === ">") op = ">>"; else if (src[i + 1] === "|") op = ">|"; else if (src[i + 1] === "&") op = ">&";
+        i += op.length; cur.pendingRedir = { op, fd }; continue;
+      }
+      add(c); i++;
+    }
+    endCmd();
+    for (const d of pendingDocs) d.cmd.heredocs.push("");
+    return cmds;
+  }
+
+  const isSafeTarget = (t, cwd) => {
+    if (t == null) return true;
+    if (t === "" || t === "-" || /^&?\d+$/.test(t) || t === "&-") return true;
+    if (SAFE_DEV.test(t)) return true;
+    if (TMP.test(t)) return true;
+    if (/^\$\{?(TMPDIR|TMP|TEMP)\b/.test(t) || /^\$\(?mktemp/.test(t) || /\$\{?\w*tmp\w*\}?/i.test(t) && !t.includes("/")) return true;
+    if (!t.startsWith("/") && !t.startsWith("~") && !t.startsWith("$") && cwd && TMP.test(cwd)) return true;
+    return false;
+  };
+
+  // ---- scripts given to an interpreter: the calls that write ----
+  const PY_WRITE = [/\.write_(text|bytes)\s*\(/, /\bshutil\.(copy|copy2|copyfile|copytree|copymode|move|rmtree)\s*\(/, /\bos\.(rename|renames|replace|remove|unlink|rmdir|removedirs|truncate)\s*\(/, /\bPath\s*\([^)]*\)\s*\.(unlink|rename|replace|touch|rmdir)\s*\(/, /\.unlink\s*\(/, /\binplace\s*=\s*True/];
+  const JS_WRITE = [/\b(writeFileSync|appendFileSync|createWriteStream|renameSync|copyFileSync|cpSync|rmSync|unlinkSync|truncateSync|rmdirSync)\s*\(/, /\bfs(\.promises)?\.(writeFile|appendFile|rename|rm|unlink|copyFile|cp|truncate|rmdir)\s*\(/, /(^|[^\w])(writeFile|appendFile)\s*\(/, /\.promises\.(writeFile|appendFile|rename|rm|unlink|copyFile|cp|truncate|rmdir)\s*\(/, /\bDeno\.(writeTextFile|writeFile|remove|rename|copyFile|truncate)(Sync)?\s*\(/, /\bBun\.write\s*\(/];
+  const RB_WRITE = [/\bFile\.(write|delete|rename|unlink|truncate)\s*\(/, /\bIO\.write\s*\(/, /\bFileUtils\.(cp|cp_r|mv|rm|rm_f|rm_r|rm_rf|touch|copy|move|remove)\b/];
+  const PL_WRITE = [/\bopen\s*\(?\s*(my\s+)?[$\w]+\s*,\s*['"]\s*\+?(>>?|\+<)/, /\bopen\s*\(?\s*(my\s+)?[$\w]+\s*,\s*['"]\s*>/, /\bunlink\s*[(\s$'"]/, /\brename\s*\(/, /\$\^I\s*=/];
+  const PHP_WRITE = [/\bfile_put_contents\s*\(/, /\bunlink\s*\(/, /\brename\s*\(/, /\bfopen\s*\([^,]+,\s*['"][wax+]/];
+  // open(<path>, <mode>) / open(<path>, mode=<mode>) with a mode that writes ('w', 'a', 'x' or '+'); the path a /tmp literal: not counted
+  function openWrites(text) {
+    const re = /(^|[^\w.])((?:io\.|codecs\.)?open|File\.open)\s*\(/g; let m;
+    while ((m = re.exec(text))) {
+      let j = m.index + m[0].length, depth = 1, args = [], a = "", q = null;
+      while (j < text.length && depth > 0) {
+        const c = text[j];
+        if (q) { a += c; if (c === "\\") { a += text[j + 1] || ""; j += 2; continue; } if (c === q) q = null; j++; continue; }
+        if (c === "'" || c === '"') { q = c; a += c; j++; continue; }
+        if (c === "(" || c === "[" || c === "{") depth++;
+        if (c === ")" || c === "]" || c === "}") { depth--; if (depth === 0) break; }
+        if (c === "," && depth === 1) { args.push(a.trim()); a = ""; j++; continue; }
+        a += c; j++;
+      }
+      args.push(a.trim());
+      const mode = args.find((x, k) => k > 0 && /^mode\s*=/.test(x)) || (args[1] && !/^\w+\s*=/.test(args[1]) ? args[1] : null);
+      const lit = mode && mode.replace(/^mode\s*=\s*/, "").match(/^[rbu]?(['"])([^'"]*)\1$/i);
+      if (lit && /^[rwabxtU+]{1,4}$/.test(lit[2]) && /[wax+]/.test(lit[2])) {
+        if (/^[rbuf]?['"](\/tmp|\/var\/tmp)\//.test(args[0])) continue;
+        return true;
+      }
+    }
+    return false;
+  }
+  function scriptWrites(lang, text) {
+    if (!text) return false;
+    const lines = text.split("\n").filter((l) => !/['"](\/tmp|\/var\/tmp)\//.test(l)).join("\n");   // a line that names a /tmp path: its writes are not the project's
+    if (lang === "py") return openWrites(lines) || PY_WRITE.some((r) => r.test(lines));
+    if (lang === "js") return JS_WRITE.some((r) => r.test(lines));
+    if (lang === "rb") return openWrites(lines) || RB_WRITE.some((r) => r.test(lines));
+    if (lang === "pl") return PL_WRITE.some((r) => r.test(lines));
+    if (lang === "php") return PHP_WRITE.some((r) => r.test(lines));
+    return false;
+  }
+  const langOf = (name) => (/^python/.test(name) ? "py" : /^(node|nodejs|deno|bun)$/.test(name) ? "js" : name === "ruby" ? "rb" : name === "perl" ? "pl" : name === "php" ? "php" : null);
+
+  // ---- one simple command ----
+  const base = (w) => String(w || "").replace(/^.*\//, "");
+  const operands = (ws) => { const out = []; let end = false; for (const w of ws) { if (!end && w === "--") { end = true; continue; } if (!end && /^-/.test(w)) continue; out.push(w); } return out; };
+  function simpleWrites(c, ctx) {
+    for (const r of c.redirs) if ([">", ">>", ">|", "&>", "&>>"].includes(r.op) && !isSafeTarget(r.target, ctx.cwd)) return `redirect to ${r.target}`;
+    for (const r of c.redirs) if (r.op === ">&" && !/^(\d+|-)$/.test(r.target) && !isSafeTarget(r.target, ctx.cwd)) return `redirect to ${r.target}`;
+    for (const s of c.subs) { const w = bashWrites(s, ctx.cwd); if (w) return w; }
+    let ws = c.words.slice();
+    while (ws.length && (/^[A-Za-z_]\w*=/.test(ws[0]) || SKIP_WORDS.has(ws[0]))) ws.shift();
+    // wrappers: the command they run
+    let viaXargs = false;
+    for (let guard = 0; ws.length && WRAPPERS.has(base(ws[0])) && guard < 5; guard++) {
+      const w = base(ws.shift());
+      if (w === "xargs") viaXargs = true;
+      if (w === "timeout") { while (ws.length && /^-/.test(ws[0])) ws.shift(); ws.shift(); }   // its duration
+      while (ws.length && (/^-/.test(ws[0]) || (w === "env" && /^[A-Za-z_]\w*=/.test(ws[0])))) { const o = ws.shift(); if (w === "xargs" && /^-[IdLnPs]$/.test(o)) ws.shift(); }
+    }
+    if (!ws.length) return null;
+    const name = base(ws[0]), args = ws.slice(1);
+    if (name === "cd") { const d = args[0]; if (d && d.startsWith("/")) ctx.cwd = d; else if (d && ctx.cwd) ctx.cwd = ctx.cwd.replace(/\/$/, "") + "/" + d; return null; }
+    const inTmp = (ps) => (ps.length > 0 || !viaXargs) && ps.every((p) => isSafeTarget(p, ctx.cwd));   // xargs: the files come from stdin
+    switch (name) {
+      case "sed": {
+        if (!args.some((a) => /^-[a-zA-Z]*i/.test(a) || /^--in-place/.test(a))) return null;
+        const ops = operands(args.filter((a, k) => !(k > 0 && /^-[ef]$/.test(args[k - 1])))); const files = args.some((a) => /^-[a-zA-Z]*[ef]$/.test(a) || /^--(expression|file)/.test(a)) ? ops : ops.slice(1);
+        return inTmp(files) ? null : "sed -i";
+      }
+      case "perl": {
+        if (args.some((a) => /^-[0-9aclnpsTtuwWX]*i/.test(a))) return inTmp(operands(args).slice(1)) ? null : "perl -i";   // -i in a cluster of argument-less switches
+        break;
+      }
+      case "tee": { const files = operands(args); return files.length && !inTmp(files) ? "tee" : null; }
+      case "patch": return args.includes("--dry-run") ? null : "patch";
+      case "cp": case "mv": case "install": case "ln": case "rsync": {
+        const t = args.findIndex((a) => a === "-t" || /^--target-directory/.test(a));
+        const dest = t >= 0 ? (args[t].includes("=") ? args[t].split("=")[1] : args[t + 1]) : operands(args).slice(-1)[0];
+        if (name === "mv" && operands(args).some((p) => !isSafeTarget(p, ctx.cwd))) return "mv";   // a project file moved away is a change too
+        return operands(args).length >= (t >= 0 ? 1 : 2) && !isSafeTarget(dest, ctx.cwd) ? name : null;
+      }
+      case "rm": case "touch": case "truncate": case "rmdir": case "unlink": case "shred": { const files = operands(args); return (files.length || viaXargs) && !inTmp(files) ? name : null; }
+      case "dd": { const of = args.find((a) => a.startsWith("of=")); return of && !isSafeTarget(of.slice(3), ctx.cwd) ? "dd of=" : null; }
+      case "find": {
+        if (args.includes("-delete")) return "find -delete";
+        const e = args.findIndex((a) => a === "-exec" || a === "-execdir" || a === "-ok");
+        if (e >= 0) { const rest = args.slice(e + 1); const stop = rest.findIndex((a) => a === ";" || a === "+" || a === "\\;"); return simpleWrites({ words: stop >= 0 ? rest.slice(0, stop) : rest, redirs: [], subs: [], heredocs: [], herestrings: [] }, ctx); }
+        return null;
+      }
+      case "git": {
+        let g = 0; while (g < args.length && /^-/.test(args[g])) g += /^-[Cc]$|^--(git-dir|work-tree|namespace)$/.test(args[g]) ? 2 : 1;   // git -C <dir> ...
+        const sub = args[g], rest = args.slice(g + 1);
+        if (["apply"].includes(sub)) return rest.some((a) => ["--check", "--stat", "--numstat", "--summary"].includes(a)) ? null : "git apply";
+        if (["am", "restore", "rm", "mv", "merge", "rebase", "cherry-pick", "revert", "pull"].includes(sub)) return `git ${sub}`;
+        if (sub === "checkout") return rest.includes("--") || operands(rest).length > 0 && !rest.some((a) => /^-[bB]$|^--orphan/.test(a)) ? "git checkout" : null;
+        if (sub === "switch") return "git switch";
+        if (sub === "reset") return rest.includes("--hard") ? "git reset --hard" : null;
+        if (sub === "clean") return rest.some((a) => /^-[a-zA-Z]*f/.test(a)) ? "git clean" : null;
+        if (sub === "stash") { const s2 = operands(rest)[0]; return !s2 || ["push", "pop", "apply", "save"].includes(s2) ? "git stash" : null; }
+        return null;
+      }
+      case "bash": case "sh": case "zsh": case "dash": {
+        const k = args.indexOf("-c"); if (k >= 0 && args[k + 1]) return bashWrites(args[k + 1], ctx.cwd);
+        if (!operands(args).length) for (const h of [...c.heredocs, ...c.herestrings]) { const w = bashWrites(h, ctx.cwd); if (w) return w; }
+        return null;
+      }
+      case "npx": case "pnpm": case "yarn": case "bunx": {
+        const tool = base(operands(args)[0] || "");
+        if (["prettier", "biome"].includes(tool) && args.some((a) => /^--write$|^-w$|^--apply|^format$/.test(a))) return `${tool} --write`;
+        if (["eslint"].includes(tool) && args.includes("--fix")) return "eslint --fix";
+        return null;
+      }
+      case "prettier": return args.some((a) => a === "--write" || a === "-w") ? "prettier --write" : null;
+      case "eslint": return args.includes("--fix") ? "eslint --fix" : null;
+    }
+    if (name === "eval") return bashWrites(args.join(" "), ctx.cwd);
+    const lang = INTERP.test(name) ? langOf(name) : null;
+    if (lang) {
+      // the script: -c (python), -e / --eval / -p (node), -e / -E and clusters ending in e (perl, ruby), -r (php), deno eval; else, with no
+      // script file (none, or "-"), the heredoc / here-string on stdin. A script file (python3 fix.py) is not read: not counted.
+      const SCRIPT = { py: ["-c"], js: ["-e", "--eval", "-p", "--print"], pl: ["-e", "-E"], rb: ["-e"], php: ["-r"] }[lang];
+      const scripts = [], pos = [];
+      for (let k = 0; k < args.length; k++) {
+        const a = args[k];
+        if (SCRIPT.includes(a) || ((lang === "pl" || lang === "rb") && /^-[a-zA-Z0-9]*[eE]$/.test(a))) { if (args[k + 1] != null) scripts.push(args[++k]); continue; }
+        if (lang === "py" && a === "-m") { pos.push(a); break; }
+        if (a !== "-" && a.startsWith("-")) continue;
+        pos.push(a);
+      }
+      if (name === "deno" && pos[0] === "eval" && pos[1] != null) scripts.push(pos[1]);
+      else if (!scripts.length && (!pos.length || pos[0] === "-")) scripts.push(...c.heredocs, ...c.herestrings);
+      // run from a /tmp directory with no absolute path outside /tmp in it: its writes are scratch files
+      const scratch = (s) => TMP.test(ctx.cwd || "") && !/['"]\/(?!tmp\/|var\/tmp\/|dev\/)/.test(s);
+      if (scripts.some((s) => scriptWrites(lang, s) && !scratch(s))) return `${name} script writes`;
+    }
+    return null;
+  }
+
+  // the command (and, through ctx.cwd, the directory it starts in: the bash tool's workdir)
+  function bashWrites(command, cwd = "") {
+    const ctx = { cwd: cwd || "" };
+    let cmds;
+    try { cmds = lex(String(command || "")); } catch { return null; }
+    for (const c of cmds) { const w = simpleWrites(c, ctx); if (w) return w; }
+    return null;
+  }
+  return bashWrites;
+})();
+export function bashWrites(command, cwd = "") { return BASH_WRITES(command, cwd); }
+export const WRITE_TOOLS = Object.freeze(["edit", "write", "multiedit", "patch", "apply_patch"]);
+export const WRITE_REFUSED = "Not run: before your first change, write a short step list for this task with todowrite.";
+// 0.4.4-cb4 (investigate_first; Kyle 12-03: "research the issue (if it's a bug, work out the underlying cause), and when you have a firm
+// grasp of it, write a todolist. You can do reads but not writes until you have submitted your todolist."): the protocol said up front --
+// after start_single_task's reply, and in place of STEPS_TASK in each filed task's context -- and a refusal that says nothing was changed
+// (Inkling B3 read a refused bash write as done: "I already did the edits via bash before the reminder"). Wording only: the gate is cb3.1's.
+export const INVESTIGATE_SINGLE = "First investigate: read the code and, for a bug, work out the underlying cause, not just the symptom. When you understand it, write a short step list with todowrite. Reading and running commands is fine before that; file changes are refused until the list exists.";
+export const STEPS_INVESTIGATE = "First investigate this task: read the code and, for a bug, work out the underlying cause, not just the symptom. When you understand it, write a short step list for this task with todowrite. Reading and running commands is fine before that; file changes are refused until the list exists.";
+export const WRITE_REFUSED_INVESTIGATE = "Not run, nothing was changed: first finish investigating (for a bug, its underlying cause), then write a short step list for this task with todowrite. File changes are accepted after that.";
+const investigateOn = (state) => featureOn(state, "investigate_first") && writeGateOn(state);
+const writeGateOn = (state) => featureOn(state, "todo_before_write") && stepsOn(state);
+const hasOpenStep = (todos) => (Array.isArray(todos) ? todos : []).some(openStep);
+function writeGateOf(task) {
+  if (!task.write_gate || typeof task.write_gate !== "object") task.write_gate = { listed: false, outcome: null, strikes: 0, refused: 0, refused_tools: [], strike_step: null };
+  return task.write_gate;
+}
+// a todowrite call that will run: a list with an open item opens the gate for the current task -> whether this marked it
+export function noteTodoWrite(state, todos) {
+  if (!writeGateOn(state)) return false;
+  const cur = currentTask(state);
+  if (!cur || !hasOpenStep(todos)) return false;
+  const g = writeGateOf(cur);
+  if (g.listed) return false;
+  g.listed = true;
+  return true;
+}
+// -> null (the call runs) | {pass, event} (it runs; log the event) | {block, event} (refused). 0.4.4-cb3.1: a bash call that changes a
+// file (bashWrites, its args' command and workdir) is a write too; the events then carry `bash` (why)
+export function writeGate(state, tool, { step, args } = {}) {
+  const name = String(tool);
+  if (!writeGateOn(state) || choicePending(state) || gated(state)) return null;
+  const viaBash = name === "bash" && featureOn(state, "bash_write_gate") && args && typeof args === "object" ? bashWrites(args.command, typeof args.workdir === "string" ? args.workdir : "") : null;
+  if (!WRITE_TOOLS.includes(name) && !viaBash) return null;
+  const why = viaBash ? { bash: viaBash } : {};
+  const cur = currentTask(state);
+  if (!cur) return null;
+  const g = writeGateOf(cur);
+  if (g.outcome) return null;
+  if (g.listed || hasOpenStep(cur.steps)) {
+    Object.assign(g, { listed: true, outcome: "written" });
+    return { pass: true, event: { event: "todo-first", gate: "write", outcome: "written", task: cur.id, refused: g.refused, tool: name, ...why } };
+  }
+  const counted = strike(g, "strikes", "strike_step", step);
+  if (counted && g.strikes >= CHOICE_LIMIT) {
+    g.outcome = "skipped";
+    return { pass: true, event: { event: "todo-first", gate: "write", outcome: "skipped", task: cur.id, refused: g.refused, tool: name, ...why } };
+  }
+  g.refused += 1;
+  if (g.refused_tools.length < 20) g.refused_tools.push(name);
+  return { block: investigateOn(state) ? WRITE_REFUSED_INVESTIGATE : WRITE_REFUSED, event: { event: "todo-refused", gate: "write", tool: name, task: cur.id, n: g.refused, ...why, ...(counted ? {} : { same_step: true }) } };
+}
+
 // the end check replaces the v4 step-list follow-up on a one-task request (null when it does not apply)
 function oneTaskFollowup(state, cur, opts) {
   const r = todoEndFollowup(state, cur, opts);
   if (r === null) return decideSteps(state, cur, opts);
   return r.none ? null : r;
+}
+
+// single_check: decided once per request, at the first normal stop (not a cap) of a request worked as one task: chosen as one, gone on as one
+// after refusals, or a later request after a filed list. Not where a list was started, and not where nothing was called at all
+// (the re-prompt's no_choice: that stop was a reply, not work). Never decided again, delivered or not.
+function singleCheckFollowup(state, cur, opts) {
+  if (!featureOn(state, "single_check") || cur.single_check || !closesOneTask(state) || choicePending(state)) return null;
+  if (state.started && !hasFiled(state)) return null;
+  const c = choiceOf(state);
+  if (c && (c.via === "reprompt" || (c.choice !== "single" && c.choice !== "no_choice"))) return null;
+  if (CAPPED.includes(opts.finish) || capReached(state, opts)) return null;
+  cur.single_check = { at: Date.now() }; state.prompts += 1;
+  return { kind: "single-check", task: cur.id, text: SINGLE_CHECK };
 }
 
 // a stop before the choice: ONE re-prompt for the request; at a later stop still without a choice it proceeds as one task
@@ -861,7 +1281,8 @@ export function finishTask(state, id, note, opts = DEFAULTS, handoff = undefined
   t.status = "done"; t.closed_by = "model";
   const event = { event: "finished", id: t.id, ...closeSizes(state, t) };
   if (t.implicit && !currentTask(state)) return { output: `Task ${t.id} marked done.`, event };   // v4: no closing request for the request itself
-  return { output: `Task ${t.id} marked done.\n\n${nextAfterClose(state, opts)}`, event };
+  const next = nextAfterClose(state, opts), also = closingOpened(state);
+  return { output: `Task ${t.id} marked done.\n\n${next}`, event, ...(also.length ? { also } : {}) };
 }
 // v4.2.2: the sizes of what a closed task handed off and reported (the finished / gave-up events)
 function closeSizes(state, t) {
@@ -880,7 +1301,8 @@ export function giveUpTask(state, id, reason, opts = DEFAULTS, handoff = undefin
   if (reportOn(state)) t.report = clipReport(report);
   const event = { event: "gave-up", id: t.id, ...closeSizes(state, t) };
   if (t.implicit && !currentTask(state)) return { output: `Task ${t.id} marked as given up.`, event };
-  return { output: `Task ${t.id} marked as given up.\n\n${nextAfterClose(state, opts)}`, event };
+  const next = nextAfterClose(state, opts), also = closingOpened(state);
+  return { output: `Task ${t.id} marked as given up.\n\n${next}`, event, ...(also.length ? { also } : {}) };
 }
 
 export function listTasks(state) {
@@ -907,7 +1329,10 @@ export function decideTasks(state, opts = DEFAULTS) {
   opts = { ...DEFAULTS, ...opts };
   if (!state.tasks.length) return null;                               // nothing filed: single-problem behaviour
   const c0 = currentTask(state);
-  if (c0 && c0.implicit) return choiceFollowup(state, c0, opts) || oneTaskFollowup(state, c0, opts);   // v4: the request itself: only its step list (v4.3-1: first the start choice)
+  if (c0 && c0.implicit) return choiceFollowup(state, c0, opts) || oneTaskFollowup(state, c0, opts) || singleCheckFollowup(state, c0, opts);   // v4: the request itself: only its step list (v4.3-1: first the start choice)
+  const two = closing2(state, opts);                                   // 0.4.4-c2: step 1 was answered
+  if (two) return two;
+  if (state.closing && state.closing.wait) return null;                // ... but not by a normal stop
   if (state.final_pass === "prompt" && !currentTask(state)) return null;   // closing request already sent
   if (capReached(state, opts)) return null;
   let cur = currentTask(state);
@@ -930,11 +1355,15 @@ export function decideTasks(state, opts = DEFAULTS) {
     const text = `${head}\n\n${taskText(state, cur, "Next: task")}\n\nWork on this task now. ${workRules(state)}`;
     return { kind: "next", task: cur.id, from: setAside.id, text };
   }
+  if (closesOneTask(state)) return null;                               // 0.4.4-c1: nothing to close
   if (state.final_pass == null && opts.finalPass) {                     // all closed: one closing request
     state.prompts += 1; state.final_pass = "prompt";
+    const two1 = twoStepOn(state, opts);
+    if (two1) state.closing = { step: 1, via: "followup", at: Date.now(), delivered: false, shown: true, at2: null };
     const head = setAside ? `Task ${setAside.id} of ${state.tasks.length} (${setAside.title}) is set aside as unfinished.\n` : "";
-    return { kind: "final", from: setAside ? setAside.id : undefined, text: head + finalPassText(state) };
+    return { kind: two1 ? "closing-1" : "final", from: setAside ? setAside.id : undefined, text: head + (two1 ? closing1(state) : finalPassText(state)) };
   }
+  if (setAside) { const s2 = closing2(state, opts); if (s2) return s2; }   // 0.4.4-c2: a task added during step 1, set aside
   return null;
 }
 
@@ -988,6 +1417,8 @@ export function seeUserMessage(state, text) {
   const got = String(text || "").trim();
   const same = got === want || unwrapRunQuoting(got) === want;
   const p = state.pending; state.pending = null;
+  if (same && p.kind === "closing-1" && state.closing) state.closing.delivered = true;   // 0.4.4-c2
+  if (same && p.kind === "closing-2" && state.closing) state.closing.delivered2 = true;
   if (same) { state.delivered += 1; return { event: "delivered", kind: p.kind, id: p.id }; }
   state.superseded += 1;
   return { event: "superseded", kind: p.kind, id: p.id };
@@ -1109,7 +1540,7 @@ export function renderFocusBlock(state) {
   } else if (cur) {
     out.push("", taskText(state, cur, "The current task is task", { firstLook: plannerNotesOn(state), body: isRequestTask(state, cur) ? REQUEST_IS_TASK : undefined }));
     if (!cur.notes.length) out.push("", doneNotesOn(state) ? `${statusLine(cur)}\n${NOTES_NONE}` : "Notes recorded for this task: none yet.");
-    out.push("", workRulesFocus(state), ...(testRuleOn(state) ? [TEST_RULE] : []), toolsHelpFocus(state), ...(stepsOn(state) ? [STEPS_TASK] : []));
+    out.push("", workRulesFocus(state), ...(testRuleOn(state) ? [TEST_RULE] : []), toolsHelpFocus(state), ...(stepsOn(state) ? [investigateOn(state) ? STEPS_INVESTIGATE : STEPS_TASK] : []));   // 0.4.4-cb4
   }
   out.push("</task_context>");
   return out.join("\n");
@@ -1159,6 +1590,12 @@ export function priorSummaryBeforeBoundary(state) {
 function startText(state) {
   const cur = currentTask(state);
   if (cur) return `We are now on task ${cur.id} of ${state.tasks.length}: ${cur.title}. The request, the task list with what the earlier tasks handed off, the files changed so far and the full text of this task are in the task context above. Work on this task now.`;
+  if (closesOneTask(state)) return CONTINUE_TASK;
+  if (state.closing) {                                                  // 0.4.4-c2: step 1 opens the closing view, once
+    if (state.closing.shown) return "All tasks are closed.";
+    state.closing.shown = true;
+    return closing1(state);
+  }
   if (state.final_pass === "tool") return finalPassText(state);
   return "All tasks are closed.";
 }
@@ -1220,6 +1657,19 @@ export function noteSummarizerView(state, view) {
   return true;
 }
 
+// 0.4.4-c2: step 2 is a turn of its own, so a compaction inside it drops its message while the closing view goes on opening
+// with step 1 (already answered). Only then (step 2 delivered, its message gone from a compacted view) the view opens with step 2:
+// the prompt changes nowhere but where the compaction rewrote it. Null: nothing to say.
+function closingHead(state, keep) {
+  const c = state.closing;
+  if (!c || c.step !== 2 || !c.delivered2 || currentTask(state) || (state.boundary && state.boundary.task !== 0)) return null;
+  const parts = (m) => (m && m.parts) || [];
+  if (!keep.some((m) => parts(m).some((p) => p && p.type === "compaction"))) return null;
+  const is2 = (t) => { const g = String(t || "").trim(); return g === CLOSING_2 || unwrapRunQuoting(g) === CLOSING_2; };
+  if (keep.some((m) => m.info && m.info.role === "user" && parts(m).some((p) => p && p.type === "text" && is2(p.text)))) return null;
+  return `${closing1(state).split("\n")[0]}\n${CLOSING_2}`;
+}
+
 // The model's view of the conversation: drops every message from before the boundary and opens with the task's start
 // message. `msgs` is opencode's list (filterCompacted order: after a compaction, [compaction request, summary, kept tail,
 // later messages], so position says nothing about time; creation time and the boundary message's id decide). Whole
@@ -1239,7 +1689,7 @@ export function viewMessages(state, msgs) {
   const first = keep[0];
   if (first && first.info && (first.info.id === `msg-task-start-${b.n}` || ((first.parts || [])[0] || {}).id === `${first.info.id}-task-start`)) return keep;   // already applied
   const firstIsUser = keep.length > 0 && keep[0].info && keep[0].info.role === "user";
-  const text = b.start_text || (firstIsUser ? null : CONTINUE_PLAIN);
+  const text = closingHead(state, keep) || b.start_text || (firstIsUser ? null : CONTINUE_PLAIN);
   if (text) {
     const ref = keep[0] || msgs[msgs.length - 1] || { info: {} };
     const sid = (ref.info && ref.info.sessionID) || state.session;
@@ -1535,6 +1985,7 @@ export function noteTodos(state, todos) {
   const cur = currentTask(state);
   if (!cur) return false;
   cur.steps = (Array.isArray(todos) ? todos : []).slice(0, 100).map((t) => ({ content: clip(t && t.content, 500), status: String((t && t.status) || "") }));
+  if (writeGateOn(state) && hasOpenStep(cur.steps)) writeGateOf(cur).listed = true;   // 0.4.4-cb3: the task's list opens its write gate
   return true;
 }
 
@@ -1554,7 +2005,7 @@ export function anchorAsk(state, before = "## Objective") {
   if (!anchorOn(state)) return null;
   const cur = currentTask(state);
   if (!cur) return null;
-  const k = ANCHOR[anchorKind(cur)], steps = cur.steps || [];
+  const k = ANCHOR[anchorKind(cur)], steps = todoOn(state) ? cur.steps || [] : [];
   const out = [
     `Additional requirement for this summary, which takes precedence over the template above: start the summary with a section "## Task checklist", placed before "${before}"; every other section follows as the template says.`,
     `- One line for every distinct task, issue or requirement in ${k.what} below, in ${k.whose} order, using ${k.whose} own numbering when it has one. ${k.single}`,
@@ -1572,7 +2023,7 @@ export function anchorAsk(state, before = "## Objective") {
 export function noteCompacting(state, at = Date.now()) {
   if (!anchorOn(state)) return null;
   const cur = currentTask(state);
-  state.anchor = cur ? { task: cur.id, kind: anchorKind(cur), todos: (cur.steps || []).map((t) => ({ content: t.content, status: t.status })), at } : null;
+  state.anchor = cur ? { task: cur.id, kind: anchorKind(cur), todos: (todoOn(state) ? cur.steps || [] : []).map((t) => ({ content: t.content, status: t.status })), at } : null;
   return state.anchor;
 }
 
@@ -1624,7 +2075,7 @@ export function anchorView(state, msgs) {
     }
     added.checklist = checklist;
     // v4.2 (start_gate): a single problem whose model keeps no todo list is not asked to build one after a summary
-    if (!(startGateOn(state) && cur.implicit && !(a.todos && a.todos.length))) {
+    if (todoOn(state) && !(startGateOn(state) && cur.implicit && !(a.todos && a.todos.length))) {   // todoOn: 0.4.4-c1
       extra.push({ id: `${s.info.id}-todoask`, sessionID: sid, messageID: s.info.id, type: "text", synthetic: true,
         text: `\n\nNext: use the todowrite tool to make the todo list ${checklist ? "match the task checklist above, one item per line" : k.cover}, each with its current status ` +
               `(completed, in_progress or pending). Then continue with the items that are not completed, keep the todo list up to date as you go, and check it before you finish.` });
