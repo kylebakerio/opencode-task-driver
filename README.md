@@ -21,6 +21,11 @@ code and, for a bug, find the underlying cause, then write a short step list. Fi
 task list is started, and opencode's own todo prompts are replaced by this. See
 [Investigate first (0.4.4)](#investigate-first-044).
 
+Since 0.4.4b one more closing turn follows a request that changed a file: once the agent has finished (after the task list's
+closing message, or after its final answer on a one-task request), it is asked once "Are there any edge cases you might
+have missed in this implementation? Check them and fix any you find. If you find nothing, leave the code as it is and
+say so." The option `edgeCheck: false` turns it off. See [The edge check (0.4.4b)](#the-edge-check-044b).
+
 - One JavaScript file, no dependencies.
 - Tested together with a system prompt, v1.3b (0.4.4; 0.4.3-2 used v1.3), which this repo ships with the small plugin that
   puts it in place of opencode's own instructions. See [The system prompt it was tested with](#the-system-prompt-it-was-tested-with-v13b).
@@ -220,6 +225,7 @@ All options are optional.
 | `todoBeforeWrite` | `true` | `focus` only (0.4.4): in the current task, a file change is refused until a step list (`todowrite` with an open item) exists for that task; the 3rd refusal goes through |
 | `bashWriteGate` | `true` | `focus` only (0.4.4): a `bash` command that changes a file counts as a file change for that gate (reads, searches, test and build runs never do) |
 | `investigateFirst` | `true` | `focus` only (0.4.4): the investigate-first wording in the one-task reply, each task's step-list line and the refusal |
+| `edgeCheck` | `true` | `focus` only (0.4.4b): one closing follow-up asking about missed edge cases, after everything else, when the request changed a file; `false` turns it off |
 
 Fixed limits: 40 tasks per session; longer text is clipped at 200 characters for a title, 20,000 for task details or a
 handoff, 4,000 for a note, a summary or a reason, 8,000 for a task's notes from a first look at the code, and 32,000 for
@@ -487,6 +493,26 @@ own compat test back to 0.4.3-2 (`test/c1-compat.test.js`, `test/c2-compat.test.
 `test/cb2-compat.test.js`, `test/cb3-compat.test.js`). The lab ran 0.4.4 with opencode's sub-agent (`task`) tool turned
 off (`"tools": {"task": false}` and `"permission": {"task": "deny"}` in opencode's config); that is part of the tested setup.
 
+## The edge check (0.4.4b)
+
+After everything 0.4.4 does for a request, the session gets one more follow-up, the same line every time:
+
+> Are there any edge cases you might have missed in this implementation? Check them and fix any you find. If you find
+> nothing, leave the code as it is and say so.
+
+- **When:** at the idle where 0.4.4 would send nothing more: after a task list's closing message has been answered, or after
+  the final answer of a request worked as one task (and its open-items follow-up, if one was sent).
+- **Only after a change:** the request must have changed a file, through an edit / write / patch tool or a `bash` command
+  that writes one. A question, a review or a request that ended without touching a file never gets it.
+- **Once per request.** Nothing follows it for that request; the next request starts its own record.
+- **Not where no follow-up is sent:** plan first and interactive sessions (the user is there), sub-agents.
+- **Off:** `edgeCheck: false`. With it off, `focus` records exactly what 0.4.4 records (`test/v44b-edge.test.js`).
+
+**Why:** in a small test on one model (Qwen4-35B-A3B, plain opencode runs that had already finished), this line turned 1 of
+4 failed problems into a pass, made a real fix in 3 of 6 runs, and broke none of the 6 that had passed. It costs one more
+turn: about 9 minutes on average there, with about as many output tokens as the run before it. It is a small sample, so
+the lab keeps measuring it: each run is graded before and after the extra turn.
+
 ## `opencode run` and outside drivers
 
 The TUI and `opencode serve` keep running, so the plugin sends its follow-ups itself through the SDK client's
@@ -578,7 +604,7 @@ npm run e2e    # end to end against the real opencode binary and a scripted mock
 
 `npm test` needs Node 18 or newer and nothing else.
 
-`node test/e2e/c1.mjs [SCENARIO ...]` runs 0.4.4's scenarios the same way (the tools each request really carries, the
+`node test/e2e/c1.mjs [SCENARIO ...]` runs 0.4.4's and 0.4.4b's scenarios the same way (the tools each request really carries, the
 investigate-first gate on one task and per task, `bash` writes, the closing message).
 
 `npm run e2e` (`test/e2e/e2e.mjs [MODE|all] [--out DIR]`; the modes are listed in `ALL` at the top of the file, from
@@ -615,6 +641,8 @@ off, `v4` and `v4-multi` with `plannerNotes` and 0.4.2's options off, `v4.1` wit
 
 ## Versions
 
+- **0.4.4b**: one closing edge-check turn after everything 0.4.4 does, when the request changed a file (`edgeCheck`, on
+  by default; off = 0.4.4 exactly). See [The edge check (0.4.4b)](#the-edge-check-044b).
 - **0.4.4**: investigate first, then a step list before the first change (`investigateFirst`, `todoBeforeWrite`,
   `bashWriteGate`); the task tools hidden until a list starts (`hideTools`, `singleInert`); a short `bash` description
   (`shortBash`); one short closing message (`shortClose`); the todo list no longer forced (`todo` off). Tested with the

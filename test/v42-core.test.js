@@ -39,7 +39,7 @@ const afterCompaction = (summary = "## Task checklist\n- [done] limit\n\n## Obje
 ];
 
 test("0.4.2; the six v4.2 features sit on the state only when on, so with them off the state is 0.4.1's", () => {
-  assert.equal(core.VERSION, "0.4.4");   // 0.4.3-2's build; its two features are not in these feature sets (0.4.2's state)
+  assert.equal(core.VERSION, "0.4.4b");   // 0.4.3-2's build; its two features are not in these feature sets (0.4.2's state)
   assert.deepEqual(fresh().features, V42);
   assert.deepEqual(fresh(V41).features, V41, "off: exactly 0.4.1's eight keys");
   assert.ok(!("started" in fresh(V41)) && !("plan_phase" in fresh(V41)));

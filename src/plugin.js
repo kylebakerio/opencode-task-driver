@@ -221,6 +221,7 @@ export const TaskDriver = async (input, options = {}) => {
                                         single_check: gateOn && options.singleInert !== false && options.singleCheck === true,
                                         todo_before_write: writeGate, bash_write_gate: writeGate && options.bashWriteGate !== false,
                                         investigate_first: writeGate && options.investigateFirst !== false,
+                                        edge_check: options.edgeCheck !== false,
                                         two_step_close: gateOn && options.shortClose === false && options.twoStepClose !== false && options.requirementsCheck !== false && options.finalReport !== false } : null;
   const featureList = features ? [...(features.file_map ? ["file-map"] : []), ...(features.test_rule ? ["test-rule"] : []),
                                   ...(features.requirements_check ? ["requirements-check"] : []),
@@ -239,7 +240,8 @@ export const TaskDriver = async (input, options = {}) => {
                                   ...(features.two_step_close ? ["two-step-close"] : []),
                                   ...(features.plan_line ? ["plan-line"] : []), ...(features.short_close ? ["short-close"] : []),
                                   ...(features.single_check ? ["single-check"] : []), ...(features.todo_before_write ? ["todo-before-write"] : []),
-                                  ...(features.bash_write_gate ? ["bash-write-gate"] : []), ...(features.investigate_first ? ["investigate-first"] : [])] : [];
+                                  ...(features.bash_write_gate ? ["bash-write-gate"] : []), ...(features.investigate_first ? ["investigate-first"] : []),
+                                  ...(features.edge_check ? ["edge-check"] : [])] : [];
   const continueTexts = Array.isArray(options.continueTexts) ? options.continueTexts.filter((x) => typeof x === "string" && x.trim()) : [];
   log({ event: "loaded", mode, delivery, version: core.VERSION, ...opts, ...(featureList.length ? { features: featureList } : {}),
         ...(continueTexts.length ? { continue_texts: continueTexts.length } : {}) });
@@ -345,10 +347,12 @@ export const TaskDriver = async (input, options = {}) => {
       log({ event: "idle-interactive", session: sid, mode: modeOf(sid), via });
       return;
     }
+    if (focus && features.edge_check && core.edgeSent(s)) { log({ event: "edge-check-done", session: sid, via }); return; }   // 0.4.4b: nothing after it
     const before = s.stopped;
     const curBefore = focus ? (core.currentTask(s) || { id: 0 }).id : 0;
     const choiceBefore = focus && features.choice_gate ? (core.choiceRecord(s) || {}).choice : undefined;
-    const act = core.decide(s, focus && (features.two_step_close || features.single_check) ? { ...opts, finish: r.finish } : opts);
+    let act = core.decide(s, focus && (features.two_step_close || features.single_check) ? { ...opts, finish: r.finish } : opts);
+    if (!act && focus && features.edge_check) act = core.edgeCheckFollowup(s, opts);   // 0.4.4b: after everything 0.4.4 does
     if (s.closing && s.closing.wait) { log({ event: "closing-wait", session: sid, finish: s.closing.wait }); delete s.closing.wait; }
     if (act && /^closing-/.test(act.kind)) log({ event: act.kind.replace("closing-", "closing-step-"), session: sid, via: "followup", chars: act.text.length, ...(act.after_ms != null ? { after_ms: act.after_ms } : {}) });
     if (focus && features.choice_gate) {       // v4.3-1: a second stop without the choice proceeds as one task
@@ -617,6 +621,7 @@ export const TaskDriver = async (input, options = {}) => {
     const had = askMode && !!s.plan_phase;
     const e = core.seeRequest(s, words, { continueTexts, ...(askMode ? { interaction: modeOf(sid) } : {}) });
     if (!e) { if (askMode && !had && s.plan_phase) save(sid); return; }
+    if (e.event === "implicit-task" && features.edge_check) core.edgeNewRequest(s);   // 0.4.4b: a new request, its own edge check
     save(sid);
     log({ session: sid, ...e, via });
     if (e.plan_phase_ended) log({ event: "plan-phase-ended", session: sid, why: e.plan_phase_ended });
@@ -705,7 +710,7 @@ export const TaskDriver = async (input, options = {}) => {
   const filingNotes = new Map();   // v4.2.1: call id -> the line shown after a malformed filing call's own error
   const inert = focus && features.single_inert;
   const unavailable = (args) => /\bunavailable tool\b/.test(String((args && args.error) || ""));   // opencode: the name is not in the request's list
-  if (focus && (features.file_map || askMode || features.file_first)) {
+  if (focus && (features.file_map || askMode || features.file_first || features.edge_check)) {
     hooks["tool.execute.after"] = async (inp, out) => guard("tool.after", () => {
       const sid = inp && inp.sessionID;
       if (!sid || rec(sid).child) return;
@@ -721,6 +726,10 @@ export const TaskDriver = async (input, options = {}) => {
       if (filingNotes.has(inp.callID)) {      // opencode's own error (the stand-in's output) stays first
         const note = filingNotes.get(inp.callID); filingNotes.delete(inp.callID);
         if (out && typeof out.output === "string") out.output = `${out.output}\n\n${note}`;
+      }
+      if (features.edge_check && core.changesFiles(inp.tool, inp.args)) {   // 0.4.4b: this request changed a file
+        const s = peek(sid);
+        if (s && core.edgeNoteWrite(s)) { save(sid); log({ event: "edge-check-armed", session: sid, tool: inp.tool }); }
       }
       if (!features.file_map && !askMode) return;
       phaseAfterTool(sid, inp.tool);

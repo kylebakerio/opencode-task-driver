@@ -77,7 +77,7 @@ for (const [impl, file] of Object.entries(IMPLS)) {
   test(`[${impl}] v4.2 (0.4.2.1's options off): its six features, the start tool and the tool.definition hook`, async () => {
     const { hooks, dir } = await make(file);
     const loaded = events(dir)[0];
-    assert.equal(loaded.version, "0.4.4"); assert.equal(loaded.mode, "focus");
+    assert.equal(loaded.version, "0.4.4b"); assert.equal(loaded.mode, "focus");
     assert.deepEqual(loaded.features, FEATURES);
     assert.deepEqual(Object.keys(hooks.tool).sort(), ["add_task", "file_tasks", "finish_task", "give_up_task", "list_tasks", "start_task_list", "task_note"]);
     assert.equal(hooks.tool.start_task_list.description, START);

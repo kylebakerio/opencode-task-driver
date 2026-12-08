@@ -4,7 +4,7 @@
 // Every string in this file that starts with a capital letter and ends up in a tool result, the system prompt or a
 // follow-up prompt is visible to the model. Keep it plain workflow language.
 
-export const VERSION = "0.4.4";
+export const VERSION = "0.4.4b";
 
 export const DEFAULTS = Object.freeze({
   maxNudgesPerTask: 2,   // follow-up prompts for one task before it is set aside as unfinished
@@ -87,11 +87,13 @@ const CB_KEYS = ["plan_line", "short_close", "single_check"];
 const CB3_KEYS = ["todo_before_write", "bash_write_gate"];   // 0.4.4-cb3.1: bash_write_gate
 // 0.4.4-cb4: kept only when on, so with it off the state (and everything shown) is 0.4.4-cb3.1's
 const CB4_KEYS = ["investigate_first"];
+// 0.4.4b: kept only when on, so with it off the state (and everything shown) is 0.4.4's
+const V44B_KEYS = ["edge_check"];
 export function setFeatures(state, features) {
   const on = (k) => !!(features && features[k]);
   const f = { file_map: on("file_map"), test_rule: on("test_rule"), requirements_check: on("requirements_check") };
   const v4 = { implicit_tasks: on("implicit_tasks"), compaction_anchor: on("compaction_anchor"), step_lists: on("step_lists"), request_words: on("request_words") };
-  if (Object.values(v4).some(Boolean) || on("planner_notes") || V42_KEYS.some(on) || V421_KEYS.some(on) || V422_KEYS.some(on) || V431_KEYS.some(on) || V432_KEYS.some(on) || C1_KEYS.some(on) || C2_KEYS.some(on) || CB_KEYS.some(on) || CB3_KEYS.some(on) || CB4_KEYS.some(on)) Object.assign(f, v4);
+  if (Object.values(v4).some(Boolean) || on("planner_notes") || V42_KEYS.some(on) || V421_KEYS.some(on) || V422_KEYS.some(on) || V431_KEYS.some(on) || V432_KEYS.some(on) || C1_KEYS.some(on) || C2_KEYS.some(on) || CB_KEYS.some(on) || CB3_KEYS.some(on) || CB4_KEYS.some(on) || V44B_KEYS.some(on)) Object.assign(f, v4);
   if (on("planner_notes")) f.planner_notes = true;
   for (const k of V42_KEYS) if (on(k)) f[k] = true;
   for (const k of V421_KEYS) if (on(k)) f[k] = true;
@@ -103,6 +105,7 @@ export function setFeatures(state, features) {
   for (const k of CB_KEYS) if (on(k)) f[k] = true;
   for (const k of CB3_KEYS) if (on(k)) f[k] = true;
   for (const k of CB4_KEYS) if (on(k)) f[k] = true;
+  for (const k of V44B_KEYS) if (on(k)) f[k] = true;
   if (state.mode === "focus" && Object.values(f).some(Boolean)) state.features = f;
   else delete state.features;
   return state;
@@ -1185,6 +1188,51 @@ const BASH_WRITES = (() => {
   return bashWrites;
 })();
 export function bashWrites(command, cwd = "") { return BASH_WRITES(command, cwd); }
+
+// 0.4.4b (edge_check; Kyle 12-08: "That edge cases line actually is really promising result. We should have that enabled as a 4.4b, with a
+// command to optionally turn it off."): after everything 0.4.4 does for a request -- a task list's closing message, a one-task request's
+// final answer and its open-items follow-up -- the idle 0.4.4 leaves alone gets ONE more follow-up, the line below (word for word the
+// closing-lines pilot's), when the request changed a file: an edit / write / patch tool that ran, or a bash command that writes a file
+// (bashWrites). Once per request (a new request starts its own record); nothing follows it for that request. A request that changed
+// nothing never gets it; where no follow-up is sent (plan first / interactive, a sub-agent) neither is this.
+export const EDGE_CHECK = "Are there any edge cases you might have missed in this implementation? Check them and fix any you find. If you find nothing, leave the code as it is and say so.";
+const edgeOn = (state) => featureOn(state, "edge_check");
+/** Does this tool call change a file (a file tool, or a bash command that writes one)? */
+export function changesFiles(tool, args) {
+  if (WRITE_TOOLS.includes(tool)) return true;
+  if (tool !== "bash") return false;
+  const a = args || {};
+  return !!BASH_WRITES(String(a.command || ""), String(a.workdir || ""));
+}
+/** A new request (a new implicit task): its own edge-check record. -> true when the state changed. */
+export function edgeNewRequest(state) {
+  if (!edgeOn(state)) return false;
+  state.edge = { wrote: false, sent: false };
+  return true;
+}
+/** A tool call that ran and changed a file, in the current request. -> true when the state changed. */
+export function edgeNoteWrite(state) {
+  if (!edgeOn(state)) return false;
+  const e = state.edge || (state.edge = { wrote: false, sent: false });
+  if (e.wrote) return false;
+  e.wrote = true;
+  return true;
+}
+/** The edge check's own record says this request is done with follow-ups (the edge check went out). */
+export function edgeSent(state) { return edgeOn(state) && !!(state.edge && state.edge.sent); }
+/** The edge-check follow-up, when 0.4.4 decided nothing at this idle: the request changed a file, is not still a list with an open
+ *  task, the follow-up cap is not reached, and it was not sent for this request. Counts as a follow-up. */
+export function edgeCheckFollowup(state, opts = DEFAULTS) {
+  opts = { ...DEFAULTS, ...opts };
+  if (!edgeOn(state) || !state.tasks.length) return null;
+  const e = state.edge;
+  if (!e || !e.wrote || e.sent) return null;
+  const cur = currentTask(state);
+  if (cur && !cur.implicit) return null;                               // a filed task still open: 0.4.4's own rules hold it
+  if (capReached(state, opts)) return null;
+  e.sent = true; state.prompts += 1;
+  return { kind: "edge-check", text: EDGE_CHECK };
+}
 export const WRITE_TOOLS = Object.freeze(["edit", "write", "multiedit", "patch", "apply_patch"]);
 export const WRITE_REFUSED = "Not run: before your first change, write a short step list for this task with todowrite.";
 // 0.4.4-cb4 (investigate_first; Kyle 12-03: "research the issue (if it's a bug, work out the underlying cause), and when you have a firm

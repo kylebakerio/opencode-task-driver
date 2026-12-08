@@ -1,4 +1,4 @@
-// opencode-task-driver 0.4.4 -- built from src/core.js + src/plugin.js (source sha256 62df403795f7c10b). Do not edit; run `npm run build`.
+// opencode-task-driver 0.4.4b -- built from src/core.js + src/plugin.js (source sha256 fda886080ada29d8). Do not edit; run `npm run build`.
 // opencode-task-driver: the opencode adapter. Wires src/core.js into opencode's plugin hooks.
 // See README.md for the design. Tested against opencode 1.18.34.
 //
@@ -48,7 +48,7 @@ const core = (() => {
 // Every string in this file that starts with a capital letter and ends up in a tool result, the system prompt or a
 // follow-up prompt is visible to the model. Keep it plain workflow language.
 
-const VERSION = "0.4.4";
+const VERSION = "0.4.4b";
 
 const DEFAULTS = Object.freeze({
   maxNudgesPerTask: 2,   // follow-up prompts for one task before it is set aside as unfinished
@@ -131,11 +131,13 @@ const CB_KEYS = ["plan_line", "short_close", "single_check"];
 const CB3_KEYS = ["todo_before_write", "bash_write_gate"];   // 0.4.4-cb3.1: bash_write_gate
 // 0.4.4-cb4: kept only when on, so with it off the state (and everything shown) is 0.4.4-cb3.1's
 const CB4_KEYS = ["investigate_first"];
+// 0.4.4b: kept only when on, so with it off the state (and everything shown) is 0.4.4's
+const V44B_KEYS = ["edge_check"];
 function setFeatures(state, features) {
   const on = (k) => !!(features && features[k]);
   const f = { file_map: on("file_map"), test_rule: on("test_rule"), requirements_check: on("requirements_check") };
   const v4 = { implicit_tasks: on("implicit_tasks"), compaction_anchor: on("compaction_anchor"), step_lists: on("step_lists"), request_words: on("request_words") };
-  if (Object.values(v4).some(Boolean) || on("planner_notes") || V42_KEYS.some(on) || V421_KEYS.some(on) || V422_KEYS.some(on) || V431_KEYS.some(on) || V432_KEYS.some(on) || C1_KEYS.some(on) || C2_KEYS.some(on) || CB_KEYS.some(on) || CB3_KEYS.some(on) || CB4_KEYS.some(on)) Object.assign(f, v4);
+  if (Object.values(v4).some(Boolean) || on("planner_notes") || V42_KEYS.some(on) || V421_KEYS.some(on) || V422_KEYS.some(on) || V431_KEYS.some(on) || V432_KEYS.some(on) || C1_KEYS.some(on) || C2_KEYS.some(on) || CB_KEYS.some(on) || CB3_KEYS.some(on) || CB4_KEYS.some(on) || V44B_KEYS.some(on)) Object.assign(f, v4);
   if (on("planner_notes")) f.planner_notes = true;
   for (const k of V42_KEYS) if (on(k)) f[k] = true;
   for (const k of V421_KEYS) if (on(k)) f[k] = true;
@@ -147,6 +149,7 @@ function setFeatures(state, features) {
   for (const k of CB_KEYS) if (on(k)) f[k] = true;
   for (const k of CB3_KEYS) if (on(k)) f[k] = true;
   for (const k of CB4_KEYS) if (on(k)) f[k] = true;
+  for (const k of V44B_KEYS) if (on(k)) f[k] = true;
   if (state.mode === "focus" && Object.values(f).some(Boolean)) state.features = f;
   else delete state.features;
   return state;
@@ -1229,6 +1232,51 @@ const BASH_WRITES = (() => {
   return bashWrites;
 })();
 function bashWrites(command, cwd = "") { return BASH_WRITES(command, cwd); }
+
+// 0.4.4b (edge_check; Kyle 12-08: "That edge cases line actually is really promising result. We should have that enabled as a 4.4b, with a
+// command to optionally turn it off."): after everything 0.4.4 does for a request -- a task list's closing message, a one-task request's
+// final answer and its open-items follow-up -- the idle 0.4.4 leaves alone gets ONE more follow-up, the line below (word for word the
+// closing-lines pilot's), when the request changed a file: an edit / write / patch tool that ran, or a bash command that writes a file
+// (bashWrites). Once per request (a new request starts its own record); nothing follows it for that request. A request that changed
+// nothing never gets it; where no follow-up is sent (plan first / interactive, a sub-agent) neither is this.
+const EDGE_CHECK = "Are there any edge cases you might have missed in this implementation? Check them and fix any you find. If you find nothing, leave the code as it is and say so.";
+const edgeOn = (state) => featureOn(state, "edge_check");
+/** Does this tool call change a file (a file tool, or a bash command that writes one)? */
+function changesFiles(tool, args) {
+  if (WRITE_TOOLS.includes(tool)) return true;
+  if (tool !== "bash") return false;
+  const a = args || {};
+  return !!BASH_WRITES(String(a.command || ""), String(a.workdir || ""));
+}
+/** A new request (a new implicit task): its own edge-check record. -> true when the state changed. */
+function edgeNewRequest(state) {
+  if (!edgeOn(state)) return false;
+  state.edge = { wrote: false, sent: false };
+  return true;
+}
+/** A tool call that ran and changed a file, in the current request. -> true when the state changed. */
+function edgeNoteWrite(state) {
+  if (!edgeOn(state)) return false;
+  const e = state.edge || (state.edge = { wrote: false, sent: false });
+  if (e.wrote) return false;
+  e.wrote = true;
+  return true;
+}
+/** The edge check's own record says this request is done with follow-ups (the edge check went out). */
+function edgeSent(state) { return edgeOn(state) && !!(state.edge && state.edge.sent); }
+/** The edge-check follow-up, when 0.4.4 decided nothing at this idle: the request changed a file, is not still a list with an open
+ *  task, the follow-up cap is not reached, and it was not sent for this request. Counts as a follow-up. */
+function edgeCheckFollowup(state, opts = DEFAULTS) {
+  opts = { ...DEFAULTS, ...opts };
+  if (!edgeOn(state) || !state.tasks.length) return null;
+  const e = state.edge;
+  if (!e || !e.wrote || e.sent) return null;
+  const cur = currentTask(state);
+  if (cur && !cur.implicit) return null;                               // a filed task still open: 0.4.4's own rules hold it
+  if (capReached(state, opts)) return null;
+  e.sent = true; state.prompts += 1;
+  return { kind: "edge-check", text: EDGE_CHECK };
+}
 const WRITE_TOOLS = Object.freeze(["edit", "write", "multiedit", "patch", "apply_patch"]);
 const WRITE_REFUSED = "Not run: before your first change, write a short step list for this task with todowrite.";
 // 0.4.4-cb4 (investigate_first; Kyle 12-03: "research the issue (if it's a bug, work out the underlying cause), and when you have a firm
@@ -2146,7 +2194,7 @@ function anchorView(state, msgs) {
   }
   return changed ? { msgs: out, added, summary } : null;
 }
-return { VERSION, DEFAULTS, LIMITS, newState, setFeatures, listStarted, drivesTasks, focuses, currentTask, openCount, normalizeTask, normalizePlannerNotes, normalizeTasks, PLANNER_NOTES_HEAD, NOTES_LABEL, NOTE_OPEN, NOTE_OPEN_REPORT, WORK_RULES_REPORT, CONTINUE_REPORT, PLANNING_BLOCK, STEPS_REQUEST, STEPS_TASK, PLANNING_BLOCK_FOCUS, PLANNING_BLOCK_V4, PRE_LIST_BLOCK, PRE_LIST_BLOCK_TASKS, START_LINES_TASKS, FILE_FIRST_ALLOWED, FILE_FIRST_LIMIT, FILING_HOW, FILE_FIRST_TEXT, START_AGAIN_TEXT, FILING_RETRY, MALFORMED_JSON, MALFORMED_FIELDS, CANCEL_TEXT, CANCEL_NOTE, NO_LIST_TEXT, isListCancelled, fileFirstGate, fileFirstFailed, viewKey, renderTaskBlock, systemBlock, compactionContext, FINAL_SUMMARY, SHORT_CLOSE, CLOSING_2, fileTasks, addTask, taskNote, startTaskList, shortBash, TASK_TOOLS_HEAD, CHOICE_GATE, CHOICE_BLOCK, CHOICE_ONE_TASK, CHOICE_BLOCK_B, CHOICE_TOOLS, CHOICE_LIMIT, CHOICE_FIRST, CHOICE_REFUSED, NO_CHOICE_TEXT, TODO_GUIDE, SINGLE_TEXT, SINGLE_ACK, SINGLE_PLAN, SINGLE_CHECK, INERT_TEXT, NEXT_TEXT, inertReply, TODO_FIRST_REFUSED, TODO_SKIP_TEXT, TODO_CHECKS, todoCheckText, SINGLE_AGAIN, MULTI_AGAIN, choiceRecord, choicePending, choiceGate, startChoice, todoFirstGate, bashWrites, WRITE_TOOLS, WRITE_REFUSED, INVESTIGATE_SINGLE, STEPS_INVESTIGATE, WRITE_REFUSED_INVESTIGATE, noteTodoWrite, writeGate, finishTask, giveUpTask, listTasks, decideTasks, todoKey, decideEnforce, decide, seeUserMessage, summary, REQUEST_ONE, REQUEST_IS_TASK, REPORT_HEAD, reportSizes, renderFocusBlock, summarizerPrompt, priorSummaryBeforeBoundary, markBoundary, noteSummarizerView, viewMessages, noteFile, bashReadCandidates, STOP_ASK, CONTINUE_TASK, seeRequest, planPhase, notePlanFirst, endPlanPhase, syncPlanPhase, quietIdle, noteTodos, anchorAsk, noteCompacting, anchorView };
+return { VERSION, DEFAULTS, LIMITS, newState, setFeatures, listStarted, drivesTasks, focuses, currentTask, openCount, normalizeTask, normalizePlannerNotes, normalizeTasks, PLANNER_NOTES_HEAD, NOTES_LABEL, NOTE_OPEN, NOTE_OPEN_REPORT, WORK_RULES_REPORT, CONTINUE_REPORT, PLANNING_BLOCK, STEPS_REQUEST, STEPS_TASK, PLANNING_BLOCK_FOCUS, PLANNING_BLOCK_V4, PRE_LIST_BLOCK, PRE_LIST_BLOCK_TASKS, START_LINES_TASKS, FILE_FIRST_ALLOWED, FILE_FIRST_LIMIT, FILING_HOW, FILE_FIRST_TEXT, START_AGAIN_TEXT, FILING_RETRY, MALFORMED_JSON, MALFORMED_FIELDS, CANCEL_TEXT, CANCEL_NOTE, NO_LIST_TEXT, isListCancelled, fileFirstGate, fileFirstFailed, viewKey, renderTaskBlock, systemBlock, compactionContext, FINAL_SUMMARY, SHORT_CLOSE, CLOSING_2, fileTasks, addTask, taskNote, startTaskList, shortBash, TASK_TOOLS_HEAD, CHOICE_GATE, CHOICE_BLOCK, CHOICE_ONE_TASK, CHOICE_BLOCK_B, CHOICE_TOOLS, CHOICE_LIMIT, CHOICE_FIRST, CHOICE_REFUSED, NO_CHOICE_TEXT, TODO_GUIDE, SINGLE_TEXT, SINGLE_ACK, SINGLE_PLAN, SINGLE_CHECK, INERT_TEXT, NEXT_TEXT, inertReply, TODO_FIRST_REFUSED, TODO_SKIP_TEXT, TODO_CHECKS, todoCheckText, SINGLE_AGAIN, MULTI_AGAIN, choiceRecord, choicePending, choiceGate, startChoice, todoFirstGate, bashWrites, EDGE_CHECK, changesFiles, edgeNewRequest, edgeNoteWrite, edgeSent, edgeCheckFollowup, WRITE_TOOLS, WRITE_REFUSED, INVESTIGATE_SINGLE, STEPS_INVESTIGATE, WRITE_REFUSED_INVESTIGATE, noteTodoWrite, writeGate, finishTask, giveUpTask, listTasks, decideTasks, todoKey, decideEnforce, decide, seeUserMessage, summary, REQUEST_ONE, REQUEST_IS_TASK, REPORT_HEAD, reportSizes, renderFocusBlock, summarizerPrompt, priorSummaryBeforeBoundary, markBoundary, noteSummarizerView, viewMessages, noteFile, bashReadCandidates, STOP_ASK, CONTINUE_TASK, seeRequest, planPhase, notePlanFirst, endPlanPhase, syncPlanPhase, quietIdle, noteTodos, anchorAsk, noteCompacting, anchorView };
 })();
 
 const TITLE_PROMPT = "You are a title generator";   // opencode's title agent; its requests get nothing from us
@@ -2328,6 +2376,7 @@ export const TaskDriver = async (input, options = {}) => {
                                         single_check: gateOn && options.singleInert !== false && options.singleCheck === true,
                                         todo_before_write: writeGate, bash_write_gate: writeGate && options.bashWriteGate !== false,
                                         investigate_first: writeGate && options.investigateFirst !== false,
+                                        edge_check: options.edgeCheck !== false,
                                         two_step_close: gateOn && options.shortClose === false && options.twoStepClose !== false && options.requirementsCheck !== false && options.finalReport !== false } : null;
   const featureList = features ? [...(features.file_map ? ["file-map"] : []), ...(features.test_rule ? ["test-rule"] : []),
                                   ...(features.requirements_check ? ["requirements-check"] : []),
@@ -2346,7 +2395,8 @@ export const TaskDriver = async (input, options = {}) => {
                                   ...(features.two_step_close ? ["two-step-close"] : []),
                                   ...(features.plan_line ? ["plan-line"] : []), ...(features.short_close ? ["short-close"] : []),
                                   ...(features.single_check ? ["single-check"] : []), ...(features.todo_before_write ? ["todo-before-write"] : []),
-                                  ...(features.bash_write_gate ? ["bash-write-gate"] : []), ...(features.investigate_first ? ["investigate-first"] : [])] : [];
+                                  ...(features.bash_write_gate ? ["bash-write-gate"] : []), ...(features.investigate_first ? ["investigate-first"] : []),
+                                  ...(features.edge_check ? ["edge-check"] : [])] : [];
   const continueTexts = Array.isArray(options.continueTexts) ? options.continueTexts.filter((x) => typeof x === "string" && x.trim()) : [];
   log({ event: "loaded", mode, delivery, version: core.VERSION, ...opts, ...(featureList.length ? { features: featureList } : {}),
         ...(continueTexts.length ? { continue_texts: continueTexts.length } : {}) });
@@ -2452,10 +2502,12 @@ export const TaskDriver = async (input, options = {}) => {
       log({ event: "idle-interactive", session: sid, mode: modeOf(sid), via });
       return;
     }
+    if (focus && features.edge_check && core.edgeSent(s)) { log({ event: "edge-check-done", session: sid, via }); return; }   // 0.4.4b: nothing after it
     const before = s.stopped;
     const curBefore = focus ? (core.currentTask(s) || { id: 0 }).id : 0;
     const choiceBefore = focus && features.choice_gate ? (core.choiceRecord(s) || {}).choice : undefined;
-    const act = core.decide(s, focus && (features.two_step_close || features.single_check) ? { ...opts, finish: r.finish } : opts);
+    let act = core.decide(s, focus && (features.two_step_close || features.single_check) ? { ...opts, finish: r.finish } : opts);
+    if (!act && focus && features.edge_check) act = core.edgeCheckFollowup(s, opts);   // 0.4.4b: after everything 0.4.4 does
     if (s.closing && s.closing.wait) { log({ event: "closing-wait", session: sid, finish: s.closing.wait }); delete s.closing.wait; }
     if (act && /^closing-/.test(act.kind)) log({ event: act.kind.replace("closing-", "closing-step-"), session: sid, via: "followup", chars: act.text.length, ...(act.after_ms != null ? { after_ms: act.after_ms } : {}) });
     if (focus && features.choice_gate) {       // v4.3-1: a second stop without the choice proceeds as one task
@@ -2724,6 +2776,7 @@ export const TaskDriver = async (input, options = {}) => {
     const had = askMode && !!s.plan_phase;
     const e = core.seeRequest(s, words, { continueTexts, ...(askMode ? { interaction: modeOf(sid) } : {}) });
     if (!e) { if (askMode && !had && s.plan_phase) save(sid); return; }
+    if (e.event === "implicit-task" && features.edge_check) core.edgeNewRequest(s);   // 0.4.4b: a new request, its own edge check
     save(sid);
     log({ session: sid, ...e, via });
     if (e.plan_phase_ended) log({ event: "plan-phase-ended", session: sid, why: e.plan_phase_ended });
@@ -2812,7 +2865,7 @@ export const TaskDriver = async (input, options = {}) => {
   const filingNotes = new Map();   // v4.2.1: call id -> the line shown after a malformed filing call's own error
   const inert = focus && features.single_inert;
   const unavailable = (args) => /\bunavailable tool\b/.test(String((args && args.error) || ""));   // opencode: the name is not in the request's list
-  if (focus && (features.file_map || askMode || features.file_first)) {
+  if (focus && (features.file_map || askMode || features.file_first || features.edge_check)) {
     hooks["tool.execute.after"] = async (inp, out) => guard("tool.after", () => {
       const sid = inp && inp.sessionID;
       if (!sid || rec(sid).child) return;
@@ -2828,6 +2881,10 @@ export const TaskDriver = async (input, options = {}) => {
       if (filingNotes.has(inp.callID)) {      // opencode's own error (the stand-in's output) stays first
         const note = filingNotes.get(inp.callID); filingNotes.delete(inp.callID);
         if (out && typeof out.output === "string") out.output = `${out.output}\n\n${note}`;
+      }
+      if (features.edge_check && core.changesFiles(inp.tool, inp.args)) {   // 0.4.4b: this request changed a file
+        const s = peek(sid);
+        if (s && core.edgeNoteWrite(s)) { save(sid); log({ event: "edge-check-armed", session: sid, tool: inp.tool }); }
       }
       if (!features.file_map && !askMode) return;
       phaseAfterTool(sid, inp.tool);

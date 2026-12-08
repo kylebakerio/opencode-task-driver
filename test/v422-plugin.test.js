@@ -65,7 +65,7 @@ for (const [impl, file] of Object.entries(IMPLS)) {
   test(`[${impl}] v4.2.2 is the default focus: v4.2.1's features + final-report; finish_task / give_up_task take a report`, async () => {
     const { hooks, dir } = await make(file);
     const loaded = events(dir)[0];
-    assert.equal(loaded.version, process.env.OTD_IMPL_FILE ? loaded.version : "0.4.4"); assert.equal(loaded.mode, "focus");
+    assert.equal(loaded.version, process.env.OTD_IMPL_FILE ? loaded.version : "0.4.4b"); assert.equal(loaded.mode, "focus");
     assert.deepEqual(loaded.features, FEATURES);
     assert.deepEqual(Object.keys(hooks.tool.finish_task.args), ["id", "handoff", "report"]);
     assert.deepEqual(Object.keys(hooks.tool.give_up_task.args), ["id", "reason", "handoff", "report"]);

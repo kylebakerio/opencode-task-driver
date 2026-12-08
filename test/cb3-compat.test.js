@@ -32,7 +32,7 @@ for (const [impl, file] of Object.entries(IMPLS)) {
     }
   }
   test(`[${impl}] the todo option on: todoBeforeWrite has nothing to add, the same record either way`, async () => {
-    for (const delivery of ["prompt", "file"]) assert.deepEqual(await runScript(file, "focus", delivery, { todo: true }), await runScript(CB2, "focus", delivery, { todo: true }), delivery);
+    for (const delivery of ["prompt", "file"]) assert.deepEqual(await runScript(file, "focus", delivery, { todo: true, edgeCheck: false }), await runScript(CB2, "focus", delivery, { todo: true }), delivery);
   });
   test(`[${impl}] tasks and enforce are 0.4.4-cb2's exactly`, async () => {
     for (const mode of ["tasks", "enforce"]) assert.deepEqual(await runScript(file, mode, "file"), await runScript(CB2, mode, "file"), mode);

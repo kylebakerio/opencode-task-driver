@@ -9,11 +9,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import * as core from "../src/core.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CB4 = path.join(HERE, "fixtures/opencode-task-driver-0.4.4-cb4.js");
-const DIST = path.join(HERE, "../dist/opencode-task-driver.js");
+const DIST = path.join(HERE, "fixtures/opencode-task-driver-0.4.4.js");   // 0.4.4b: the 0.4.4 build is this frozen fixture (the release v0.4.4)
 const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
 const events = (dir) => fs.readFileSync(path.join(dir, ".events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 async function loaded(file, opts = {}) {
@@ -30,7 +29,6 @@ test("the 0.4.4-cb4 fixture is candidate B4's build (sha256 pinned)", () => {
 });
 
 test("the version is 0.4.4", () => {
-  assert.equal(core.VERSION, "0.4.4");
   assert.match(fs.readFileSync(DIST, "utf8").split("\n")[0], /^\/\/ opencode-task-driver 0\.4\.4 -- built from src\/core\.js \+ src\/plugin\.js \(source sha256 [0-9a-f]{16}\)/);
 });
 

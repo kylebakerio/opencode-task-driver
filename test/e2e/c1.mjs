@@ -36,7 +36,7 @@ function setup(name, { task = false, opts = { planLine: false, shortClose: false
   if (fs.existsSync(path.join(cf, "node_modules"))) fs.symlinkSync(path.join(cf, "node_modules"), path.join(x, "config/opencode/node_modules"));
   const stateDir = path.join(d, "task-driver");
   fs.writeFileSync(path.join(x, "config/opencode/opencode.json"), JSON.stringify({ provider: { mock: { npm: "@ai-sdk/openai-compatible", name: "M", options: { baseURL: `http://127.0.0.1:${PORT}/v1`, apiKey: "n" }, models: { m: { name: "m", limit: { context: 20000, input: 20000, output: 20000 } } } } },
-    model: "mock/m", compaction: { reserved: 16384 }, ...(task ? { permission: { read: "allow", edit: "allow", bash: "allow", task: "allow" } } : { tools: { task: false }, permission: { read: "allow", edit: "allow", bash: "allow", task: "deny" } }), plugin: [["file://" + PLUGIN, { dir: stateDir, mode: "focus", delivery: "auto", continueTexts: ["Please continue."], ...opts }]] }));
+    model: "mock/m", compaction: { reserved: 16384 }, ...(task ? { permission: { read: "allow", edit: "allow", bash: "allow", task: "allow" } } : { tools: { task: false }, permission: { read: "allow", edit: "allow", bash: "allow", task: "deny" } }), plugin: [["file://" + PLUGIN, { dir: stateDir, mode: "focus", delivery: "auto", continueTexts: ["Please continue."], edgeCheck: false, ...opts }]] }));   // 0.4.4b: the builds before it have no edge check (its own scenarios turn it on)
   const env = { ...process.env, XDG_CONFIG_HOME: path.join(x, "config"), XDG_DATA_HOME: path.join(x, "data"), XDG_STATE_HOME: path.join(x, "state"), XDG_CACHE_HOME: path.join(x, "cache"), OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_LSP_DOWNLOAD: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1", OPENCODE_DISABLE_CLAUDE_CODE: "1" };
   for (const k of ["OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_TASK_DRIVER"]) delete env[k];
   return { name, ws, env, stateDir };
@@ -355,7 +355,7 @@ Object.assign(S, {
     const r = await run(c, "Fix A."); const a = agents(r.sid), b = r.parts.filter((p) => p[0] === "bash").map((p) => p[1]);
     check("start_single_task's reply, as the model read it, is B2's plus the protocol", inView(a[1], B4_SINGLE), a[1].body.slice(-500));
     check("the bash write and the edit were refused with the new text; the read ran", !/Not run/.test(b[0]) && b[1] === B4_REFUSED && errOf(r, "edit", 0) === B4_REFUSED, [b, r.parts]);
-    check("after the list the write ran and changed the file", !/Not run/.test(b[2]) && fs.readFileSync(path.join(c.ws, "a.txt"), "utf8") === "y\n" && events(c)[0].features.includes("investigate-first") && events(c)[0].version === "0.4.4", [b, events(c)[0]]);
+    check("after the list the write ran and changed the file", !/Not run/.test(b[2]) && fs.readFileSync(path.join(c.ws, "a.txt"), "utf8") === "y\n" && events(c)[0].features.includes("investigate-first") && events(c)[0].version === "0.4.4b", [b, events(c)[0]]);
     sentAsLogged(c, r.sid);
   },
   async cb4Multi() {
@@ -364,6 +364,35 @@ Object.assign(S, {
     const r = await run(c, "Fix A. Also fix B."); const a = agents(r.sid);
     check("each filed task's context has the protocol line, not the old step-list line", a.some((x) => /The current task is task 1/.test(x.sys) && x.sys.includes(B4_STEPS)) && a.some((x) => /The current task is task 2/.test(x.sys) && x.sys.includes(B4_STEPS)) && a.every((x) => !x.sys.includes(STEPS_TASK)), "");
     check("task 1's bash write and task 2's write refused with the new text, each ran after its own list", errOf(r, "bash", 0) === B4_REFUSED && !/Not run/.test(errOf(r, "bash", 1)) && errOf(r, "write", 0) === B4_REFUSED && !/Not run/.test(errOf(r, "write", 1)), r.parts);
+    sentAsLogged(c, r.sid);
+  },
+});
+// ---- 0.4.4b: one closing edge-check turn after everything 0.4.4 does, when the request changed a file ----
+const EDGE = "Are there any edge cases you might have missed in this implementation? Check them and fix any you find. If you find nothing, leave the code as it is and say so.";
+Object.assign(S, {
+  async v44bSingle() {
+    const c = setup("v44b-single", { opts: { edgeCheck: true } });
+    reply = script([{ tool: "start_single_task" }, bash("grep -n x a.txt"), LIST(["fix a.txt", "in_progress"]), EDIT("a.txt", "x", "y"), LIST(["fix a.txt", "completed"]), { text: "Done." }, EDIT("a.txt", "y", "z"), { text: "Checked: one edge case fixed." }, { text: "extra" }]);
+    const r = await run(c, "Fix A."); const p0 = (state(c, r.sid) || {}).pending;
+    check("after the final answer the edge check is pending, word for word", p0 && p0.kind === "edge-check" && p0.text === EDGE, p0);
+    const kinds = await drive(c, r.sid);
+    check("it went out once, as the session's last follow-up, and its edit ran", eq(kinds, ["edge-check"]) && !(state(c, r.sid) || {}).pending && fs.readFileSync(path.join(c.ws, "a.txt"), "utf8") === "z\n", [kinds, fs.readFileSync(path.join(c.ws, "a.txt"), "utf8")]);
+    check("the model read the line as a user message; the events say so", typed(c, r.sid).includes(EDGE) && events(c).some((e) => e.event === "followup" && e.kind === "edge-check") && events(c)[0].features.includes("edge-check") && events(c)[0].version === "0.4.4b", typed(c, r.sid));
+    sentAsLogged(c, r.sid);
+  },
+  async v44bQuestion() {
+    const c = setup("v44b-question", { opts: { edgeCheck: true } });
+    reply = script([{ tool: "start_single_task" }, bash("cat a.txt"), { text: "a.txt holds one line, x." }, { text: "extra" }]);
+    const r = await run(c, "What is in a.txt?"); const kinds = await drive(c, r.sid);
+    check("a request that changed nothing gets no edge check", eq(kinds, []) && !events(c).some((e) => e.kind === "edge-check"), kinds);
+    sentAsLogged(c, r.sid);
+  },
+  async v44bMulti() {
+    const c = setup("v44b-multi", { opts: { edgeCheck: true } });
+    reply = script([{ tool: "start_multi_task" }, FILE, LIST(["fix A", "in_progress"]), bash("echo A > a.txt"), FIN(1), LIST(["fix B", "in_progress"]), WRITE("b.txt", "B\n"), FIN(2), bash("echo tests"), { text: "Summary." }, { text: "No edge cases found; the code is unchanged." }, { text: "extra" }]);
+    const r = await run(c, "Fix A. Also fix B."); const kinds = await drive(c, r.sid);
+    const a = agents(r.sid), iClose = a.findIndex((x) => x.body.includes("All tasks are closed")), iEdge = a.findIndex((x) => inView(x, EDGE));
+    check("a task list: the edge check comes after the closing message, once", eq(kinds, ["edge-check"]) && iClose > 0 && iEdge > iClose, { kinds, iClose, iEdge });
     sentAsLogged(c, r.sid);
   },
 });

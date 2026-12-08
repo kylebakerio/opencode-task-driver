@@ -21,7 +21,7 @@ const count = (s, sub) => s.split(sub).length - 1;
 const finish = (s, id) => core.finishTask(s, id, undefined, core.DEFAULTS, `handoff ${id}`);
 
 test("0.4.1; planner_notes sits on the state only when on, so with it off the state is 0.4.0's", () => {
-  assert.equal(core.VERSION, "0.4.4");   // 0.4.3-2's build (0.4.2's options and its own off); the v4.2 features are not in these feature sets (0.4.1's state)
+  assert.equal(core.VERSION, "0.4.4b");   // 0.4.3-2's build (0.4.2's options and its own off); the v4.2 features are not in these feature sets (0.4.1's state)
   assert.deepEqual(fresh().features, V41);
   assert.deepEqual(fresh(V4).features, V4, "off: exactly 0.4.0's seven keys");
   assert.equal(core.newState("x", "tasks", V41).features, undefined, "tasks mode: never");

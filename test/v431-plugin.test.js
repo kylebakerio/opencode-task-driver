@@ -74,7 +74,7 @@ for (const [impl, file] of Object.entries(IMPLS)) {
   test(`[${impl}] v4.3-1 is the default focus: v4.2.2's features + choice-gate; the two start tools replace start_task_list`, async () => {
     const { hooks, dir } = await make(file);
     const loaded = events(dir)[0];
-    assert.equal(loaded.version, "0.4.4");
+    assert.equal(loaded.version, "0.4.4b");
     assert.deepEqual(loaded.features, FEATURES);
     assert.deepEqual(Object.keys(hooks.tool).slice(0, 2), ["start_multi_task", "start_single_task"]);
     assert.equal("start_task_list" in hooks.tool, false);

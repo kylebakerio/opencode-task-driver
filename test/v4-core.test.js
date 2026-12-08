@@ -16,7 +16,7 @@ const NO_PLUMBING = /plugin|opencode|task.driver|\bdriver\b|state file|follow-up
 const STOP_ASK = "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.";
 
 test("0.4.0; the v4 features sit on the state only when on, so with them off the state is 0.3.2's", () => {
-  assert.equal(core.VERSION, "0.4.4");   // 0.4.3-2's build (0.4.2's options and its own off); planner_notes and the v4.2 features are not in these feature sets (0.4.0's state)
+  assert.equal(core.VERSION, "0.4.4b");   // 0.4.3-2's build (0.4.2's options and its own off); planner_notes and the v4.2 features are not in these feature sets (0.4.0's state)
   assert.deepEqual(fresh().features, V4);
   const old = core.newState("x", "focus", { file_map: true, test_rule: true, requirements_check: true });
   assert.deepEqual(Object.keys(old.features), ["file_map", "test_rule", "requirements_check"]);
