@@ -670,7 +670,8 @@ The last request is the last thing the model was asked: the user's words, or a f
 lines included). A long request is quoted clipped (the request itself is repeated in full where 0.4.0's compaction anchor
 puts it). With a task list whose current task is still open, it names that task instead: "Continue with: task 2: <title>.
 If it is already done, give a short status summary instead." A text of the same wording typed as a user message (an
-outside driver's retry) is replaced too. `continueLast: false` keeps 0.4.4b's "Continue with the task."
+outside driver's retry) is replaced too. Each such turn keeps the line it was first shown with, so a later request never
+rewrites what the model already read. `continueLast: false` keeps 0.4.4b's "Continue with the task."
 
 **Off:** with `improveCheck: false` and `continueLast: false`, `focus` records exactly what 0.4.4b records
 (`test/v44c-closing.test.js`; the end-to-end scenario `v44cProposalsCompact` in `test/e2e/c1.mjs` runs a summary inside the
