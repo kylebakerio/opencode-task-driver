@@ -650,13 +650,18 @@ export const TaskDriver = async (input, options = {}) => {
 
   // 0.4.4c: opencode's continue turn -> the last request (or the open filed task) and the status-summary way out; logged once per turn
   function continueView(sid, msgs) {
-    const s = peek(sid);
+    const s = peek(sid), rc = rec(sid);
+    const store = s ? (s.continue_lines || (s.continue_lines = {})) : (rc.continueLines || (rc.continueLines = {}));
+    const fresh = [];
+    const k = core.replaceContinue(msgs, (m, p) => {
+      const r = core.continueLineFor(store, s || null, `${m.info.id}:${p.id || ""}`);
+      if (r.added) fresh.push(r.text);
+      return r.text;
+    });
+    if (!k || !fresh.length) return;
+    if (s) save(sid);
     const line = core.continueLine(s || null);
-    const k = core.replaceContinue(msgs, line.text);
-    if (!k) return;
-    const at = (msgs.filter((m) => m && m.info && m.info.role === "user").pop() || { info: {} }).info.id || "";
-    const rc = rec(sid);
-    if (rc.continueLogged !== at) { rc.continueLogged = at; log({ event: "continue-line", session: sid, kind: line.kind, replaced: k, chars: line.text.length }); }
+    log({ event: "continue-line", session: sid, kind: line.kind, replaced: k, chars: fresh[fresh.length - 1].length });
   }
 
   // focus mode: the session's first user message, for the task context (the stored session is the authority; the

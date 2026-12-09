@@ -140,6 +140,18 @@ for (const [impl, file] of Object.entries(IMPLS)) {
     assert.equal(lastUser(m), `Continue with the last request: "${REQUEST}" ${TAIL}`);
   });
 
+  test(`[${impl}] a continue line, once shown, never changes: a later request leaves the earlier turn as the model saw it (its history and the prompt cache stay)`, async () => {
+    const x = await singleWrite(file); await idle(x.hooks);                          // the final answer -> the edge check pending
+    const first = await view(x.hooks, afterCompaction());                            // a compaction before the edge check went out
+    assert.equal(lastUser(first), `Continue with the last request: "${REQUEST}" ${TAIL}`);
+    await say(x.hooks, EDGE);                                                        // the edge check delivered: the last request now
+    const later = await view(x.hooks, [...afterCompaction(), { info: { id: "msg_e", sessionID: SID, role: "user", time: { created: 103 } }, parts: [{ id: "pe", type: "text", text: EDGE }] }]);
+    const cont = later.find((m) => m.info.id === "msg_k");
+    assert.equal(cont.parts[0].text, `Continue with the last request: "${REQUEST}" ${TAIL}`, "the earlier continue turn reads as it did");
+    const again = await view(x.hooks, afterCompaction(SID, { id: "pk2", type: "text", text: STOP_ASK, synthetic: true, metadata: { compaction_continue: true } }, 500).map((m) => ({ ...m, info: { ...m.info, id: m.info.id + "2" } })));
+    assert.equal(lastUser(again), `Continue with the last request: "${EDGE}" ${TAIL}`, "a new compaction's turn quotes the request of its time");
+  });
+
   test(`[${impl}] a filed task list with an open task: "Continue with: task N: <title>."`, async () => {
     const x = await make(file); await say(x.hooks, "Fix A. Also B.");
     await x.hooks.tool.start_multi_task.execute({}, ctx);

@@ -1,4 +1,4 @@
-// opencode-task-driver 0.4.4c -- built from src/core.js + src/plugin.js (source sha256 41acf5ca8cab6191). Do not edit; run `npm run build`.
+// opencode-task-driver 0.4.4c -- built from src/core.js + src/plugin.js (source sha256 f1e22ad2a1571a76). Do not edit; run `npm run build`.
 // opencode-task-driver: the opencode adapter. Wires src/core.js into opencode's plugin hooks.
 // See README.md for the design. Tested against opencode 1.18.34.
 //
@@ -2025,10 +2025,24 @@ function continueLine(state) {
   if (lr && normWs(lr)) return { kind: state && state.last_request ? state.last_request.kind : "request", text: `Continue with the last request: "${quoteClip(lr)}" ${CONTINUE_TAIL}` };
   return { kind: "none", text: `Continue with the last request. ${CONTINUE_TAIL}` };
 }
+// The line each continue turn got when the model first saw it, by message and part: kept, so a later request never rewrites a turn
+// the model already read (its history, and the server's prompt cache of everything after it). The newest CONTINUE_KEEP are kept.
+const CONTINUE_KEEP = 40;
+/** The kept line for this continue turn, or the line of now, kept. `store`: the session state (continue_lines) or a plain object. */
+function continueLineFor(store, state, key) {
+  const k = String(key);
+  if (store[k]) return { text: store[k], added: false };
+  const text = continueLine(state).text;
+  store[k] = text;
+  const keys = Object.keys(store);
+  for (const old of keys.slice(0, Math.max(0, keys.length - CONTINUE_KEEP))) delete store[old];
+  return { text, added: true };
+}
 const isContinuePart = (p) => !!(p && p.type === "text" && typeof p.text === "string" &&
   (normWs(p.text).endsWith(STOP_ASK) || (p.synthetic && p.metadata && p.metadata.compaction_continue)));
 /** Every opencode continue turn in the model's view (synthetic, or typed by an outside driver's compact-and-retry) reads `line`
- *  instead (new objects; opencode's own are not touched). -> the number of parts replaced. */
+ *  instead (new objects; opencode's own are not touched). `line`: a string, or (message, part) -> string (continueView keeps each
+ *  turn's line as first shown). -> the number of parts replaced. */
 function replaceContinue(msgs, line) {
   if (!Array.isArray(msgs)) return 0;
   let k = 0;
@@ -2038,8 +2052,8 @@ function replaceContinue(msgs, line) {
     msgs[i] = { ...m, parts: m.parts.map((p) => {
       if (!isContinuePart(p)) return p;
       k += 1;
-      const t = String(p.text), at = t.lastIndexOf(STOP_ASK);
-      return { ...p, text: at >= 0 && normWs(t.slice(at)) === STOP_ASK ? t.slice(0, at) + line : line };
+      const t = String(p.text), at = t.lastIndexOf(STOP_ASK), l = typeof line === "function" ? line(m, p) : line;
+      return { ...p, text: at >= 0 && normWs(t.slice(at)) === STOP_ASK ? t.slice(0, at) + l : l };
     }) };
   }
   return k;
@@ -2273,7 +2287,7 @@ function anchorView(state, msgs) {
   }
   return changed ? { msgs: out, added, summary } : null;
 }
-return { VERSION, DEFAULTS, LIMITS, newState, setFeatures, listStarted, drivesTasks, focuses, currentTask, openCount, normalizeTask, normalizePlannerNotes, normalizeTasks, PLANNER_NOTES_HEAD, NOTES_LABEL, NOTE_OPEN, NOTE_OPEN_REPORT, WORK_RULES_REPORT, CONTINUE_REPORT, PLANNING_BLOCK, STEPS_REQUEST, STEPS_TASK, PLANNING_BLOCK_FOCUS, PLANNING_BLOCK_V4, PRE_LIST_BLOCK, PRE_LIST_BLOCK_TASKS, START_LINES_TASKS, FILE_FIRST_ALLOWED, FILE_FIRST_LIMIT, FILING_HOW, FILE_FIRST_TEXT, START_AGAIN_TEXT, FILING_RETRY, MALFORMED_JSON, MALFORMED_FIELDS, CANCEL_TEXT, CANCEL_NOTE, NO_LIST_TEXT, isListCancelled, fileFirstGate, fileFirstFailed, viewKey, renderTaskBlock, systemBlock, compactionContext, FINAL_SUMMARY, SHORT_CLOSE, CLOSING_2, fileTasks, addTask, taskNote, startTaskList, shortBash, TASK_TOOLS_HEAD, CHOICE_GATE, CHOICE_BLOCK, CHOICE_ONE_TASK, CHOICE_BLOCK_B, CHOICE_TOOLS, CHOICE_LIMIT, CHOICE_FIRST, CHOICE_REFUSED, NO_CHOICE_TEXT, TODO_GUIDE, SINGLE_TEXT, SINGLE_ACK, SINGLE_PLAN, SINGLE_CHECK, INERT_TEXT, NEXT_TEXT, inertReply, TODO_FIRST_REFUSED, TODO_SKIP_TEXT, TODO_CHECKS, todoCheckText, SINGLE_AGAIN, MULTI_AGAIN, choiceRecord, choicePending, choiceGate, startChoice, todoFirstGate, bashWrites, EDGE_CHECK, changesFiles, edgeNewRequest, edgeNoteWrite, edgeSent, closingStarted, IMPROVE_CHECK, improveCheckFollowup, edgeCheckFollowup, WRITE_TOOLS, WRITE_REFUSED, INVESTIGATE_SINGLE, STEPS_INVESTIGATE, WRITE_REFUSED_INVESTIGATE, noteTodoWrite, writeGate, finishTask, giveUpTask, listTasks, decideTasks, todoKey, decideEnforce, decide, seeUserMessage, summary, REQUEST_ONE, REQUEST_IS_TASK, REPORT_HEAD, reportSizes, renderFocusBlock, summarizerPrompt, priorSummaryBeforeBoundary, markBoundary, noteSummarizerView, viewMessages, noteFile, bashReadCandidates, STOP_ASK, CONTINUE_TASK, CONTINUE_TAIL, noteLastRequest, continueLine, replaceContinue, seeRequest, planPhase, notePlanFirst, endPlanPhase, syncPlanPhase, quietIdle, noteTodos, anchorAsk, noteCompacting, anchorView };
+return { VERSION, DEFAULTS, LIMITS, newState, setFeatures, listStarted, drivesTasks, focuses, currentTask, openCount, normalizeTask, normalizePlannerNotes, normalizeTasks, PLANNER_NOTES_HEAD, NOTES_LABEL, NOTE_OPEN, NOTE_OPEN_REPORT, WORK_RULES_REPORT, CONTINUE_REPORT, PLANNING_BLOCK, STEPS_REQUEST, STEPS_TASK, PLANNING_BLOCK_FOCUS, PLANNING_BLOCK_V4, PRE_LIST_BLOCK, PRE_LIST_BLOCK_TASKS, START_LINES_TASKS, FILE_FIRST_ALLOWED, FILE_FIRST_LIMIT, FILING_HOW, FILE_FIRST_TEXT, START_AGAIN_TEXT, FILING_RETRY, MALFORMED_JSON, MALFORMED_FIELDS, CANCEL_TEXT, CANCEL_NOTE, NO_LIST_TEXT, isListCancelled, fileFirstGate, fileFirstFailed, viewKey, renderTaskBlock, systemBlock, compactionContext, FINAL_SUMMARY, SHORT_CLOSE, CLOSING_2, fileTasks, addTask, taskNote, startTaskList, shortBash, TASK_TOOLS_HEAD, CHOICE_GATE, CHOICE_BLOCK, CHOICE_ONE_TASK, CHOICE_BLOCK_B, CHOICE_TOOLS, CHOICE_LIMIT, CHOICE_FIRST, CHOICE_REFUSED, NO_CHOICE_TEXT, TODO_GUIDE, SINGLE_TEXT, SINGLE_ACK, SINGLE_PLAN, SINGLE_CHECK, INERT_TEXT, NEXT_TEXT, inertReply, TODO_FIRST_REFUSED, TODO_SKIP_TEXT, TODO_CHECKS, todoCheckText, SINGLE_AGAIN, MULTI_AGAIN, choiceRecord, choicePending, choiceGate, startChoice, todoFirstGate, bashWrites, EDGE_CHECK, changesFiles, edgeNewRequest, edgeNoteWrite, edgeSent, closingStarted, IMPROVE_CHECK, improveCheckFollowup, edgeCheckFollowup, WRITE_TOOLS, WRITE_REFUSED, INVESTIGATE_SINGLE, STEPS_INVESTIGATE, WRITE_REFUSED_INVESTIGATE, noteTodoWrite, writeGate, finishTask, giveUpTask, listTasks, decideTasks, todoKey, decideEnforce, decide, seeUserMessage, summary, REQUEST_ONE, REQUEST_IS_TASK, REPORT_HEAD, reportSizes, renderFocusBlock, summarizerPrompt, priorSummaryBeforeBoundary, markBoundary, noteSummarizerView, viewMessages, noteFile, bashReadCandidates, STOP_ASK, CONTINUE_TASK, CONTINUE_TAIL, noteLastRequest, continueLine, continueLineFor, replaceContinue, seeRequest, planPhase, notePlanFirst, endPlanPhase, syncPlanPhase, quietIdle, noteTodos, anchorAsk, noteCompacting, anchorView };
 })();
 
 const TITLE_PROMPT = "You are a title generator";   // opencode's title agent; its requests get nothing from us
@@ -2884,13 +2898,18 @@ export const TaskDriver = async (input, options = {}) => {
 
   // 0.4.4c: opencode's continue turn -> the last request (or the open filed task) and the status-summary way out; logged once per turn
   function continueView(sid, msgs) {
-    const s = peek(sid);
+    const s = peek(sid), rc = rec(sid);
+    const store = s ? (s.continue_lines || (s.continue_lines = {})) : (rc.continueLines || (rc.continueLines = {}));
+    const fresh = [];
+    const k = core.replaceContinue(msgs, (m, p) => {
+      const r = core.continueLineFor(store, s || null, `${m.info.id}:${p.id || ""}`);
+      if (r.added) fresh.push(r.text);
+      return r.text;
+    });
+    if (!k || !fresh.length) return;
+    if (s) save(sid);
     const line = core.continueLine(s || null);
-    const k = core.replaceContinue(msgs, line.text);
-    if (!k) return;
-    const at = (msgs.filter((m) => m && m.info && m.info.role === "user").pop() || { info: {} }).info.id || "";
-    const rc = rec(sid);
-    if (rc.continueLogged !== at) { rc.continueLogged = at; log({ event: "continue-line", session: sid, kind: line.kind, replaced: k, chars: line.text.length }); }
+    log({ event: "continue-line", session: sid, kind: line.kind, replaced: k, chars: fresh[fresh.length - 1].length });
   }
 
   // focus mode: the session's first user message, for the task context (the stored session is the authority; the

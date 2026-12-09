@@ -1981,10 +1981,24 @@ export function continueLine(state) {
   if (lr && normWs(lr)) return { kind: state && state.last_request ? state.last_request.kind : "request", text: `Continue with the last request: "${quoteClip(lr)}" ${CONTINUE_TAIL}` };
   return { kind: "none", text: `Continue with the last request. ${CONTINUE_TAIL}` };
 }
+// The line each continue turn got when the model first saw it, by message and part: kept, so a later request never rewrites a turn
+// the model already read (its history, and the server's prompt cache of everything after it). The newest CONTINUE_KEEP are kept.
+const CONTINUE_KEEP = 40;
+/** The kept line for this continue turn, or the line of now, kept. `store`: the session state (continue_lines) or a plain object. */
+export function continueLineFor(store, state, key) {
+  const k = String(key);
+  if (store[k]) return { text: store[k], added: false };
+  const text = continueLine(state).text;
+  store[k] = text;
+  const keys = Object.keys(store);
+  for (const old of keys.slice(0, Math.max(0, keys.length - CONTINUE_KEEP))) delete store[old];
+  return { text, added: true };
+}
 const isContinuePart = (p) => !!(p && p.type === "text" && typeof p.text === "string" &&
   (normWs(p.text).endsWith(STOP_ASK) || (p.synthetic && p.metadata && p.metadata.compaction_continue)));
 /** Every opencode continue turn in the model's view (synthetic, or typed by an outside driver's compact-and-retry) reads `line`
- *  instead (new objects; opencode's own are not touched). -> the number of parts replaced. */
+ *  instead (new objects; opencode's own are not touched). `line`: a string, or (message, part) -> string (continueView keeps each
+ *  turn's line as first shown). -> the number of parts replaced. */
 export function replaceContinue(msgs, line) {
   if (!Array.isArray(msgs)) return 0;
   let k = 0;
@@ -1994,8 +2008,8 @@ export function replaceContinue(msgs, line) {
     msgs[i] = { ...m, parts: m.parts.map((p) => {
       if (!isContinuePart(p)) return p;
       k += 1;
-      const t = String(p.text), at = t.lastIndexOf(STOP_ASK);
-      return { ...p, text: at >= 0 && normWs(t.slice(at)) === STOP_ASK ? t.slice(0, at) + line : line };
+      const t = String(p.text), at = t.lastIndexOf(STOP_ASK), l = typeof line === "function" ? line(m, p) : line;
+      return { ...p, text: at >= 0 && normWs(t.slice(at)) === STOP_ASK ? t.slice(0, at) + l : l };
     }) };
   }
   return k;
