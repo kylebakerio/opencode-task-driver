@@ -20,7 +20,7 @@ const LEAK = /benchmark|harness|grading|hidden test|graded|trial/i;
 const fresh = (extra = { choice_gate: true }) => { const s = core.newState("ses_c", "focus", { ...ALL, ...extra }); core.seeRequest(s, REQUEST); return s; };
 
 test("0.4.3-1: choice_gate sits on the state only when on; the one line is the forced choice (wording A, exactly)", () => {
-  assert.equal(core.VERSION, "0.4.4b");
+  assert.equal(core.VERSION, "0.4.4c");
   const off = fresh({});
   assert.equal("choice_gate" in off.features, false);
   assert.equal("choices" in off, false);

@@ -17,7 +17,7 @@ const ALL = { file_map: true, test_rule: true, requirements_check: true, implici
 const fresh = (extra) => { const s = core.newState("ses_b", "focus", { ...ALL, ...extra }); core.seeRequest(s, "Fix the login loop."); return s; };
 
 test("0.4.3-2: with choice_one_task the gate is wording B (the gate line, a space, the ONE_TASK sentence); off, 0.4.3-1's wording A", () => {
-  assert.equal(core.VERSION, "0.4.4b");
+  assert.equal(core.VERSION, "0.4.4c");
   assert.equal(core.CHOICE_ONE_TASK, ONE_TASK);
   assert.equal(core.CHOICE_BLOCK_B, `<task_planning>\n${GATE} ${ONE_TASK}\n</task_planning>`);
   const b = fresh({ choice_one_task: true });

@@ -41,7 +41,7 @@ async function closed(file, opts, n = 1) {
 for (const [impl, file] of Object.entries(IMPLS)) {
   test(`[${impl}] the features: c1's + two-step-close`, async () => {
     const f = events((await make(file)).dir)[0];
-    assert.equal(f.version, process.env.OTD_IMPL_FILE ? f.version : "0.4.4b");
+    assert.equal(f.version, process.env.OTD_IMPL_FILE ? f.version : "0.4.4c");
     assert.ok(f.features.includes("two-step-close"));
     assert.equal(events((await make(file, { twoStepClose: false })).dir)[0].features.includes("two-step-close"), false);
   });

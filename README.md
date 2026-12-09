@@ -26,6 +26,12 @@ closing message, or after its final answer on a one-task request), it is asked o
 have missed in this implementation? Check them and fix any you find. If you find nothing, leave the code as it is and
 say so." The option `edgeCheck: false` turns it off. See [The edge check (0.4.4b)](#the-edge-check-044b).
 
+Since 0.4.4c a second closing turn follows it: "Did you see any obvious candidates for easy improvements to the code you
+had your hands in? If so, propose them to the user as optional follow-up tasks." (`improveCheck: false` turns it off). And
+opencode's own turn after a summary ("Continue if you have next steps, or stop and ask ...") never reaches the model: it
+reads the last request, quoted, and "If it is already done, give a short status summary instead." (`continueLast`). See
+[The improvements line and the continue line (0.4.4c)](#the-improvements-line-and-the-continue-line-044c).
+
 - One JavaScript file, no dependencies.
 - Tested together with a system prompt, v1.3b (0.4.4; 0.4.3-2 used v1.3), which this repo ships with the small plugin that
   puts it in place of opencode's own instructions. See [The system prompt it was tested with](#the-system-prompt-it-was-tested-with-v13b).
@@ -226,6 +232,8 @@ All options are optional.
 | `bashWriteGate` | `true` | `focus` only (0.4.4): a `bash` command that changes a file counts as a file change for that gate (reads, searches, test and build runs never do) |
 | `investigateFirst` | `true` | `focus` only (0.4.4): the investigate-first wording in the one-task reply, each task's step-list line and the refusal |
 | `edgeCheck` | `true` | `focus` only (0.4.4b): one closing follow-up asking about missed edge cases, after everything else, when the request changed a file; `false` turns it off |
+| `improveCheck` | `true` | `focus` only (0.4.4c): after the edge check, one more closing follow-up asking the agent to propose easy improvements as optional follow-up tasks, when the request changed a file; `false` turns it off |
+| `continueLast` | `true` | `focus` only (0.4.4c): opencode's post-summary "Continue if you have next steps ..." turn reads the last request (quoted) or the open task instead, with "If it is already done, give a short status summary instead." |
 
 Fixed limits: 40 tasks per session; longer text is clipped at 200 characters for a title, 20,000 for task details or a
 handoff, 4,000 for a note, a summary or a reason, 8,000 for a task's notes from a first look at the code, and 32,000 for
@@ -639,8 +647,40 @@ from the planning instructions, notes on task 3 what task 1 found (shown labelle
 "Task 1 done" note that, after a compaction, shows under "Status: open.". The `focus` modes run with the 0.4.x options
 off, `v4` and `v4-multi` with `plannerNotes` and 0.4.2's options off, `v4.1` with 0.4.2's options off. Every focus and v4 mode runs the mock strict: a second system message is rejected, as Qwen3.8's template does.
 
+## The improvements line and the continue line (0.4.4c)
+
+**The improvements line.** After the edge check (or where it would go, with `edgeCheck: false`), a request that changed a
+file gets one more follow-up, the same line every time:
+
+> Did you see any obvious candidates for easy improvements to the code you had your hands in? If so, propose them to the
+> user as optional follow-up tasks.
+
+The agent is asked to propose, not to change anything: the proposals are the user's to take up ("Yes, please do so.").
+Nothing follows it for that request. The same rules as the edge check: only after a change, once per request, never in
+plan first or interactive sessions or for sub-agents. `improveCheck: false` turns it off.
+
+**The continue line.** When opencode summarizes a long session in the middle of a turn, it adds its own user turn: "Continue
+if you have next steps, or stop and ask for clarification if you are unsure how to proceed." In a test, a summary in the
+middle of the proposals turn plus that line made the model implement its own proposals. With 0.4.4c that turn never reaches
+the model. It reads instead:
+
+> Continue with the last request: "<the last request, quoted>" If it is already done, give a short status summary instead.
+
+The last request is the last thing the model was asked: the user's words, or a follow-up the driver sent (the closing
+lines included). A long request is quoted clipped (the request itself is repeated in full where 0.4.0's compaction anchor
+puts it). With a task list whose current task is still open, it names that task instead: "Continue with: task 2: <title>.
+If it is already done, give a short status summary instead." A text of the same wording typed as a user message (an
+outside driver's retry) is replaced too. `continueLast: false` keeps 0.4.4b's "Continue with the task."
+
+**Off:** with `improveCheck: false` and `continueLast: false`, `focus` records exactly what 0.4.4b records
+(`test/v44c-closing.test.js`; the end-to-end scenario `v44cProposalsCompact` in `test/e2e/c1.mjs` runs a summary inside the
+proposals turn on opencode 1.18.34).
+
 ## Versions
 
+- **0.4.4c**: a second closing turn after the edge check, asking for easy improvements as optional follow-up tasks
+  (`improveCheck`), and opencode's post-summary turn replaced by the last request (`continueLast`); both on by default,
+  both off = 0.4.4b exactly. See [The improvements line and the continue line (0.4.4c)](#the-improvements-line-and-the-continue-line-044c).
 - **0.4.4b**: one closing edge-check turn after everything 0.4.4 does, when the request changed a file (`edgeCheck`, on
   by default; off = 0.4.4 exactly). See [The edge check (0.4.4b)](#the-edge-check-044b).
 - **0.4.4**: investigate first, then a step list before the first change (`investigateFirst`, `todoBeforeWrite`,

@@ -4,7 +4,7 @@
 // Every string in this file that starts with a capital letter and ends up in a tool result, the system prompt or a
 // follow-up prompt is visible to the model. Keep it plain workflow language.
 
-export const VERSION = "0.4.4b";
+export const VERSION = "0.4.4c";
 
 export const DEFAULTS = Object.freeze({
   maxNudgesPerTask: 2,   // follow-up prompts for one task before it is set aside as unfinished
@@ -89,11 +89,13 @@ const CB3_KEYS = ["todo_before_write", "bash_write_gate"];   // 0.4.4-cb3.1: bas
 const CB4_KEYS = ["investigate_first"];
 // 0.4.4b: kept only when on, so with it off the state (and everything shown) is 0.4.4's
 const V44B_KEYS = ["edge_check"];
+// 0.4.4c: kept only when on, so with both off the state (and everything shown) is 0.4.4b's
+const V44C_KEYS = ["improve_check", "continue_last"];
 export function setFeatures(state, features) {
   const on = (k) => !!(features && features[k]);
   const f = { file_map: on("file_map"), test_rule: on("test_rule"), requirements_check: on("requirements_check") };
   const v4 = { implicit_tasks: on("implicit_tasks"), compaction_anchor: on("compaction_anchor"), step_lists: on("step_lists"), request_words: on("request_words") };
-  if (Object.values(v4).some(Boolean) || on("planner_notes") || V42_KEYS.some(on) || V421_KEYS.some(on) || V422_KEYS.some(on) || V431_KEYS.some(on) || V432_KEYS.some(on) || C1_KEYS.some(on) || C2_KEYS.some(on) || CB_KEYS.some(on) || CB3_KEYS.some(on) || CB4_KEYS.some(on) || V44B_KEYS.some(on)) Object.assign(f, v4);
+  if (Object.values(v4).some(Boolean) || on("planner_notes") || V42_KEYS.some(on) || V421_KEYS.some(on) || V422_KEYS.some(on) || V431_KEYS.some(on) || V432_KEYS.some(on) || C1_KEYS.some(on) || C2_KEYS.some(on) || CB_KEYS.some(on) || CB3_KEYS.some(on) || CB4_KEYS.some(on) || V44B_KEYS.some(on) || V44C_KEYS.some(on)) Object.assign(f, v4);
   if (on("planner_notes")) f.planner_notes = true;
   for (const k of V42_KEYS) if (on(k)) f[k] = true;
   for (const k of V421_KEYS) if (on(k)) f[k] = true;
@@ -106,6 +108,7 @@ export function setFeatures(state, features) {
   for (const k of CB3_KEYS) if (on(k)) f[k] = true;
   for (const k of CB4_KEYS) if (on(k)) f[k] = true;
   for (const k of V44B_KEYS) if (on(k)) f[k] = true;
+  for (const k of V44C_KEYS) if (on(k)) f[k] = true;
   if (state.mode === "focus" && Object.values(f).some(Boolean)) state.features = f;
   else delete state.features;
   return state;
@@ -1197,6 +1200,8 @@ export function bashWrites(command, cwd = "") { return BASH_WRITES(command, cwd)
 // nothing never gets it; where no follow-up is sent (plan first / interactive, a sub-agent) neither is this.
 export const EDGE_CHECK = "Are there any edge cases you might have missed in this implementation? Check them and fix any you find. If you find nothing, leave the code as it is and say so.";
 const edgeOn = (state) => featureOn(state, "edge_check");
+const improveOn = (state) => featureOn(state, "improve_check");          // 0.4.4c
+const closingOn = (state) => edgeOn(state) || improveOn(state);         // 0.4.4c: the request's closing record serves both turns
 /** Does this tool call change a file (a file tool, or a bash command that writes one)? */
 export function changesFiles(tool, args) {
   if (WRITE_TOOLS.includes(tool)) return true;
@@ -1206,13 +1211,13 @@ export function changesFiles(tool, args) {
 }
 /** A new request (a new implicit task): its own edge-check record. -> true when the state changed. */
 export function edgeNewRequest(state) {
-  if (!edgeOn(state)) return false;
+  if (!closingOn(state)) return false;
   state.edge = { wrote: false, sent: false };
   return true;
 }
 /** A tool call that ran and changed a file, in the current request. -> true when the state changed. */
 export function edgeNoteWrite(state) {
-  if (!edgeOn(state)) return false;
+  if (!closingOn(state)) return false;
   const e = state.edge || (state.edge = { wrote: false, sent: false });
   if (e.wrote) return false;
   e.wrote = true;
@@ -1220,6 +1225,27 @@ export function edgeNoteWrite(state) {
 }
 /** The edge check's own record says this request is done with follow-ups (the edge check went out). */
 export function edgeSent(state) { return edgeOn(state) && !!(state.edge && state.edge.sent); }
+/** 0.4.4c: a closing turn (the edge check or the improvements line) went out for this request. */
+export function closingStarted(state) { return closingOn(state) && !!(state.edge && (state.edge.sent || state.edge.improved)); }
+
+// 0.4.4c (improve_check; Kyle 12-08 evening: make the closing-lines pilot's "easy improvements" line standard): after the edge check (or,
+// with the edge check off, where it would have gone), ONE more closing follow-up when the request changed a file. The model is asked to
+// PROPOSE, not to change anything; nothing follows it for that request (a proposal is the user's to take up).
+export const IMPROVE_CHECK = "Did you see any obvious candidates for easy improvements to the code you had your hands in? If so, propose them to the user as optional follow-up tasks.";
+/** The improvements follow-up: the request changed a file, the edge check (when on) already went out, it was not sent for this request,
+ *  no filed task is open; the follow-up cap only when it is the first closing turn (the two are bounded per request). */
+export function improveCheckFollowup(state, opts = DEFAULTS) {
+  opts = { ...DEFAULTS, ...opts };
+  if (!improveOn(state) || !state.tasks.length) return null;
+  const e = state.edge;
+  if (!e || !e.wrote || e.improved) return null;
+  if (edgeOn(state) && !e.sent) return null;                           // the edge check first
+  const cur = currentTask(state);
+  if (cur && !cur.implicit) return null;
+  if (!e.sent && capReached(state, opts)) return null;
+  e.improved = true; state.prompts += 1;
+  return { kind: "improve-check", text: IMPROVE_CHECK };
+}
 /** The edge-check follow-up, when 0.4.4 decided nothing at this idle: the request changed a file, is not still a list with an open
  *  task, the follow-up cap is not reached, and it was not sent for this request. Counts as a follow-up. */
 export function edgeCheckFollowup(state, opts = DEFAULTS) {
@@ -1467,7 +1493,7 @@ export function seeUserMessage(state, text) {
   const p = state.pending; state.pending = null;
   if (same && p.kind === "closing-1" && state.closing) state.closing.delivered = true;   // 0.4.4-c2
   if (same && p.kind === "closing-2" && state.closing) state.closing.delivered2 = true;
-  if (same) { state.delivered += 1; return { event: "delivered", kind: p.kind, id: p.id }; }
+  if (same) { state.delivered += 1; noteLastRequest(state, want, p.kind); return { event: "delivered", kind: p.kind, id: p.id }; }
   state.superseded += 1;
   return { event: "superseded", kind: p.kind, id: p.id };
 }
@@ -1923,6 +1949,57 @@ export function bashReadCandidates(command) {
 // opencode's own automatic turn after a summary (opencode 1.18.34), and what the anchor puts in its place
 export const STOP_ASK = "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.";
 export const CONTINUE_TASK = "Continue with the task.";
+// 0.4.4c (continue_last; Kyle 12-08 evening: "if there are next steps, continue; if not, give a status summary update"): opencode's own
+// continue turn never reaches the model. It reads, in its place, the LAST REQUEST quoted (the last user-side message: the user's words
+// or a follow-up the driver delivered, the closing lines included) or, with a filed task open, that task -- and the way out when it is
+// done. The closing-lines pilot's bug: a compaction inside the proposals turn plus "Continue if you have next steps" made the model
+// implement its own proposals.
+export const CONTINUE_TAIL = "If it is already done, give a short status summary instead.";
+const QUOTE_MAX = 500;
+const continueOn = (state) => featureOn(state, "continue_last");
+const CLOSING_KINDS = ["edge-check", "improve-check"];
+/** A user-side message the model is to act on: kept as the last request (0.4.4c). -> true when the state changed. */
+export function noteLastRequest(state, text, kind = "user") {
+  if (!state || !continueOn(state)) return false;
+  const t = unwrapRunQuoting(text);
+  if (!t) return false;
+  state.last_request = { text: t, kind };
+  return true;
+}
+function quoteClip(text) {
+  const t = normWs(text);
+  if (t.length <= QUOTE_MAX) return t;
+  const cut = t.slice(0, QUOTE_MAX), sp = cut.lastIndexOf(" ");
+  return (sp > QUOTE_MAX / 2 ? cut.slice(0, sp) : cut) + " [...]";
+}
+/** The line in place of opencode's continue turn. `state` may be null (nothing on file: a sub-agent). -> {text, kind} */
+export function continueLine(state) {
+  const cur = state && Array.isArray(state.tasks) && state.tasks.length ? currentTask(state) : null;
+  if (cur && !cur.implicit && cur.title) return { kind: "task", text: `Continue with: task ${cur.id}: ${normWs(cur.title).replace(/[.!?:;,]+$/, "")}. ${CONTINUE_TAIL}` };
+  const lr = state && state.last_request && state.last_request.text ? state.last_request.text
+    : cur && cur.details ? cur.details : state && state.request ? state.request : null;
+  if (lr && normWs(lr)) return { kind: state && state.last_request ? state.last_request.kind : "request", text: `Continue with the last request: "${quoteClip(lr)}" ${CONTINUE_TAIL}` };
+  return { kind: "none", text: `Continue with the last request. ${CONTINUE_TAIL}` };
+}
+const isContinuePart = (p) => !!(p && p.type === "text" && typeof p.text === "string" &&
+  (normWs(p.text).endsWith(STOP_ASK) || (p.synthetic && p.metadata && p.metadata.compaction_continue)));
+/** Every opencode continue turn in the model's view (synthetic, or typed by an outside driver's compact-and-retry) reads `line`
+ *  instead (new objects; opencode's own are not touched). -> the number of parts replaced. */
+export function replaceContinue(msgs, line) {
+  if (!Array.isArray(msgs)) return 0;
+  let k = 0;
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    if (!m || !m.info || m.info.role !== "user" || !(m.parts || []).some(isContinuePart)) continue;
+    msgs[i] = { ...m, parts: m.parts.map((p) => {
+      if (!isContinuePart(p)) return p;
+      k += 1;
+      const t = String(p.text), at = t.lastIndexOf(STOP_ASK);
+      return { ...p, text: at >= 0 && normWs(t.slice(at)) === STOP_ASK ? t.slice(0, at) + line : line };
+    }) };
+  }
+  return k;
+}
 const REPEAT_MIN = 40;   // a message that contains the current task's text (at least this long) repeats it: a re-sent request
 const normWs = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
 
@@ -2104,7 +2181,9 @@ export function anchorView(state, msgs) {
       const replayed = out.slice(i + 1).some((m) => m.info && m.info.role === "user" && normWs(typedText(m)) === normWs(cur.details));
       if (replayed) added.replayed = true;
       else {
-        const head = anchorKind(cur) === "original" ? "My original request, repeated word for word from the start of this conversation:" : "My latest request, repeated word for word:";
+        const afterClosing = continueOn(state) && state.last_request && CLOSING_KINDS.includes(state.last_request.kind);   // 0.4.4c
+        const head = afterClosing ? "The request this work was for, repeated word for word:"
+          : anchorKind(cur) === "original" ? "My original request, repeated word for word from the start of this conversation:" : "My latest request, repeated word for word:";
         const part = { id: `${u.info.id}-request`, sessionID: sid, messageID: u.info.id, type: "text", synthetic: true, text: `${head}\n\n${cur.details}\n\n` };
         const ps = [...u.parts];
         let at = 0;
@@ -2137,7 +2216,7 @@ export function anchorView(state, msgs) {
     summary = s.info.id;
     changed = true;
   }
-  for (let i = 0; i < out.length; i++) {
+  for (let i = 0; i < out.length && !continueOn(state); i++) {   // 0.4.4c: continue_last replaces it (replaceContinue)
     const m = out[i];
     if (!m || !m.info || m.info.role !== "user") continue;
     const j = (m.parts || []).findIndex((p) => p && p.type === "text" && p.synthetic && typeof p.text === "string" && p.text.endsWith(STOP_ASK));

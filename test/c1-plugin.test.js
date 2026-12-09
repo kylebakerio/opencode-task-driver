@@ -72,7 +72,7 @@ const sees = (r, names) => names.filter((n) => r.names.includes(n));
 for (const [impl, file] of Object.entries(IMPLS)) {
   test(`[${impl}] the features: 0.4.3-2's + todo-off, hide-tools, single-inert, short-bash; no todo feature`, async () => {
     const f = events((await make(file)).dir)[0];
-    assert.equal(f.version, process.env.OTD_IMPL_FILE ? f.version : "0.4.4b");
+    assert.equal(f.version, process.env.OTD_IMPL_FILE ? f.version : "0.4.4c");
     for (const x of ["choice-gate", "choice-one-task", "final-report", "lean-tools", "todo-off", "hide-tools", "single-inert", "short-bash"]) assert.ok(f.features.includes(x), x);
     for (const x of ["step-lists", "single-todo-first", "single-todo-end-check"]) assert.equal(f.features.includes(x), false, x);
     const on = events((await make(file, { todo: true, hideTools: false, singleInert: false, shortBash: false })).dir)[0].features;

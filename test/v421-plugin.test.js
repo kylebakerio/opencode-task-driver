@@ -98,7 +98,7 @@ for (const [impl, file] of Object.entries(IMPLS)) {
   test(`[${impl}] v4.2.1 is the default focus: 0.4.2's features + task-wording + file-first, and the tool.execute.before hook`, async () => {
     const { hooks, dir } = await make(file);
     const loaded = events(dir)[0];
-    assert.equal(loaded.version, process.env.OTD_IMPL || process.env.OTD_IMPL_FILE ? loaded.version : "0.4.4b"); assert.equal(loaded.mode, "focus");
+    assert.equal(loaded.version, process.env.OTD_IMPL || process.env.OTD_IMPL_FILE ? loaded.version : "0.4.4c"); assert.equal(loaded.mode, "focus");
     assert.deepEqual(loaded.features, FEATURES);
     assert.equal(typeof hooks["tool.execute.before"], "function");
     assert.equal(hooks.tool.start_task_list.description, START);

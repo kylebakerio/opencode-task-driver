@@ -11,7 +11,9 @@
 // 0.4.4-c2's twoStepClose off: focus is then 0.4.4-c1's exactly (test/c2-compat.test.js); part of C1_OFF (so of every older set)
 // 0.4.4-cb3's todoBeforeWrite off: focus is then 0.4.4-cb2's exactly (test/cb3-compat.test.js); part of CB_OFF (so of every older set)
 // 0.4.4b's edgeCheck off: focus is then 0.4.4's exactly (test/v44b-edge.test.js); part of CB3_OFF (so of every older set)
-export const V44B_OFF = Object.freeze({ edgeCheck: false });
+// 0.4.4c's improveCheck and continueLast off: focus is then 0.4.4b's exactly (test/v44c-closing.test.js); part of V44B_OFF (so of every older set)
+export const V44C_OFF = Object.freeze({ improveCheck: false, continueLast: false });
+export const V44B_OFF = Object.freeze({ edgeCheck: false, ...V44C_OFF });
 export const CB3_OFF = Object.freeze({ todoBeforeWrite: false, ...V44B_OFF });   // (it takes bashWriteGate and 0.4.4-cb4's investigateFirst with it)
 // 0.4.4-cb's three off: focus is then 0.4.4-c2's exactly (test/cb-compat.test.js); part of C2_OFF (so of every older set)
 export const CB_OFF = Object.freeze({ planLine: false, shortClose: false, ...CB3_OFF });   // singleCheck is off by default

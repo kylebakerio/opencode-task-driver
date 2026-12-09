@@ -45,7 +45,7 @@ for (const impl of Object.keys(IMPLS)) {
   test(`[${impl}] v4.1 is the default focus: planner-notes on, file_tasks' items take an optional notes field`, async () => {
     const { hooks, dir } = await make(impl);
     const loaded = events(dir)[0];
-    assert.equal(loaded.version, "0.4.4b"); assert.equal(loaded.mode, "focus");   // 0.4.3-2's build, the v4.2 options off
+    assert.equal(loaded.version, "0.4.4c"); assert.equal(loaded.mode, "focus");   // 0.4.3-2's build, the v4.2 options off
     assert.deepEqual(loaded.features, ["file-map", "test-rule", "requirements-check", "implicit-tasks", "compaction-anchor", "step-lists", "request-words", "planner-notes"]);
     assert.equal(hooks.tool.file_tasks.description, V41_FILE_TASKS);
     const item = hooks.tool.file_tasks.args.tasks.items;

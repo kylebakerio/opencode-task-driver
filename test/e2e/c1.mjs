@@ -36,7 +36,7 @@ function setup(name, { task = false, opts = { planLine: false, shortClose: false
   if (fs.existsSync(path.join(cf, "node_modules"))) fs.symlinkSync(path.join(cf, "node_modules"), path.join(x, "config/opencode/node_modules"));
   const stateDir = path.join(d, "task-driver");
   fs.writeFileSync(path.join(x, "config/opencode/opencode.json"), JSON.stringify({ provider: { mock: { npm: "@ai-sdk/openai-compatible", name: "M", options: { baseURL: `http://127.0.0.1:${PORT}/v1`, apiKey: "n" }, models: { m: { name: "m", limit: { context: 20000, input: 20000, output: 20000 } } } } },
-    model: "mock/m", compaction: { reserved: 16384 }, ...(task ? { permission: { read: "allow", edit: "allow", bash: "allow", task: "allow" } } : { tools: { task: false }, permission: { read: "allow", edit: "allow", bash: "allow", task: "deny" } }), plugin: [["file://" + PLUGIN, { dir: stateDir, mode: "focus", delivery: "auto", continueTexts: ["Please continue."], edgeCheck: false, ...opts }]] }));   // 0.4.4b: the builds before it have no edge check (its own scenarios turn it on)
+    model: "mock/m", compaction: { reserved: 16384 }, ...(task ? { permission: { read: "allow", edit: "allow", bash: "allow", task: "allow" } } : { tools: { task: false }, permission: { read: "allow", edit: "allow", bash: "allow", task: "deny" } }), plugin: [["file://" + PLUGIN, { dir: stateDir, mode: "focus", delivery: "auto", continueTexts: ["Please continue."], edgeCheck: false, improveCheck: false, continueLast: false, ...opts }]] }));   // 0.4.4b: the builds before it have no edge check (its own scenarios turn it on)
   const env = { ...process.env, XDG_CONFIG_HOME: path.join(x, "config"), XDG_DATA_HOME: path.join(x, "data"), XDG_STATE_HOME: path.join(x, "state"), XDG_CACHE_HOME: path.join(x, "cache"), OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DISABLE_LSP_DOWNLOAD: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1", OPENCODE_DISABLE_CLAUDE_CODE: "1" };
   for (const k of ["OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_TASK_DRIVER"]) delete env[k];
   return { name, ws, env, stateDir };
@@ -355,7 +355,7 @@ Object.assign(S, {
     const r = await run(c, "Fix A."); const a = agents(r.sid), b = r.parts.filter((p) => p[0] === "bash").map((p) => p[1]);
     check("start_single_task's reply, as the model read it, is B2's plus the protocol", inView(a[1], B4_SINGLE), a[1].body.slice(-500));
     check("the bash write and the edit were refused with the new text; the read ran", !/Not run/.test(b[0]) && b[1] === B4_REFUSED && errOf(r, "edit", 0) === B4_REFUSED, [b, r.parts]);
-    check("after the list the write ran and changed the file", !/Not run/.test(b[2]) && fs.readFileSync(path.join(c.ws, "a.txt"), "utf8") === "y\n" && events(c)[0].features.includes("investigate-first") && events(c)[0].version === "0.4.4b", [b, events(c)[0]]);
+    check("after the list the write ran and changed the file", !/Not run/.test(b[2]) && fs.readFileSync(path.join(c.ws, "a.txt"), "utf8") === "y\n" && events(c)[0].features.includes("investigate-first") && /^0\.4\.4[bc]$/.test(events(c)[0].version), [b, events(c)[0]]);
     sentAsLogged(c, r.sid);
   },
   async cb4Multi() {
@@ -377,7 +377,7 @@ Object.assign(S, {
     check("after the final answer the edge check is pending, word for word", p0 && p0.kind === "edge-check" && p0.text === EDGE, p0);
     const kinds = await drive(c, r.sid);
     check("it went out once, as the session's last follow-up, and its edit ran", eq(kinds, ["edge-check"]) && !(state(c, r.sid) || {}).pending && fs.readFileSync(path.join(c.ws, "a.txt"), "utf8") === "z\n", [kinds, fs.readFileSync(path.join(c.ws, "a.txt"), "utf8")]);
-    check("the model read the line as a user message; the events say so", typed(c, r.sid).includes(EDGE) && events(c).some((e) => e.event === "followup" && e.kind === "edge-check") && events(c)[0].features.includes("edge-check") && events(c)[0].version === "0.4.4b", typed(c, r.sid));
+    check("the model read the line as a user message; the events say so", typed(c, r.sid).includes(EDGE) && events(c).some((e) => e.event === "followup" && e.kind === "edge-check") && events(c)[0].features.includes("edge-check") && /^0\.4\.4[bc]$/.test(events(c)[0].version), typed(c, r.sid));
     sentAsLogged(c, r.sid);
   },
   async v44bQuestion() {
@@ -393,6 +393,33 @@ Object.assign(S, {
     const r = await run(c, "Fix A. Also fix B."); const kinds = await drive(c, r.sid);
     const a = agents(r.sid), iClose = a.findIndex((x) => x.body.includes("All tasks are closed")), iEdge = a.findIndex((x) => inView(x, EDGE));
     check("a task list: the edge check comes after the closing message, once", eq(kinds, ["edge-check"]) && iClose > 0 && iEdge > iClose, { kinds, iClose, iEdge });
+    sentAsLogged(c, r.sid);
+  },
+});
+// ---- 0.4.4c: the improvements line after the edge check; opencode's continue turn replaced by the last request ----
+const IMPROVE = "Did you see any obvious candidates for easy improvements to the code you had your hands in? If so, propose them to the user as optional follow-up tasks.";
+const STOP_ASK = "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.";
+const V44C = { edgeCheck: true, improveCheck: true, continueLast: true };
+Object.assign(S, {
+  async v44cSingle() {
+    const c = setup("v44c-single", { opts: V44C });
+    reply = script([{ tool: "start_single_task" }, bash("grep -n x a.txt"), LIST(["fix a.txt", "in_progress"]), EDIT("a.txt", "x", "y"), LIST(["fix a.txt", "completed"]), { text: "Done." },
+                    EDIT("a.txt", "y", "z"), { text: "Checked: one edge case fixed." }, { text: "1. Rename y. 2. Add a test. Both optional." }, { text: "extra" }]);
+    const r = await run(c, "Fix A."); const kinds = await drive(c, r.sid);
+    check("the edge check, then the improvements line, word for word; nothing after", eq(kinds, ["edge-check", "improve-check"]) && typed(c, r.sid).includes(IMPROVE) && !(state(c, r.sid) || {}).pending && events(c).some((e) => e.event === "closing-done"), [kinds, typed(c, r.sid)]);
+    check("the version and the features", events(c)[0].version === "0.4.4c" && ["edge-check", "improve-check", "continue-last"].every((k) => events(c)[0].features.includes(k)), events(c)[0]);
+    sentAsLogged(c, r.sid);
+  },
+  async v44cProposalsCompact() {
+    const c = setup("v44c-proposals-compact", { opts: V44C });
+    reply = script([{ tool: "start_single_task" }, LIST(["fix a.txt", "in_progress"]), EDIT("a.txt", "x", "y"), LIST(["fix a.txt", "completed"]), { text: "Done." },
+                    { text: "No edge cases found; the code is unchanged." }, bash("cat a.txt", { ptok: 9000 }), { text: "1. Rename y. 2. Add a test. Both optional." }, { text: "extra" }]);
+    const r = await run(c, "Fix A."); const kinds = await drive(c, r.sid);
+    const comp = reqs.findIndex((x) => x.kind === "compaction"), after = reqs.slice(comp + 1).find((x) => x.kind === "agent");
+    check("a compaction inside the improvements turn", eq(kinds, ["edge-check", "improve-check"]) && comp > 0 && reqs.slice(0, comp).some((x) => x.kind === "agent" && inView(x, IMPROVE)), [kinds, reqs.map((x) => [x.kind, x.last.slice(0, 40)])]);
+    check("the request after it restates the improvements line (not the task) with the status-summary way out", !!after && after.last.includes(`Continue with the last request: "${IMPROVE}"`) && /give a short status summary instead/.test(after.last) && !/Fix A/.test(after.last), after && after.last);
+    check("opencode's own continue text reached no request", agents().every((x) => !x.body.includes(STOP_ASK.slice(0, 40))), agents().filter((x) => x.body.includes(STOP_ASK.slice(0, 40))).map((x) => x.last.slice(0, 80)));
+    check("the proposals turn changed nothing; the event log names the line it sent", fs.readFileSync(path.join(c.ws, "a.txt"), "utf8") === "y\n" && events(c).some((e) => e.event === "continue-line" && e.kind === "improve-check"), [fs.readFileSync(path.join(c.ws, "a.txt"), "utf8"), events(c).filter((e) => e.event === "continue-line")]);
     sentAsLogged(c, r.sid);
   },
 });

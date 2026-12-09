@@ -69,7 +69,7 @@ for (const impl of Object.keys(IMPLS)) {
   test(`[${impl}] v4 (0.4.1 with plannerNotes off): its features are on, the tool texts are the request's-own-words wording`, async () => {
     const { hooks, dir } = await make(impl);
     const loaded = events(dir)[0];
-    assert.equal(loaded.version, "0.4.4b"); assert.equal(loaded.mode, "focus");   // 0.4.3-2's build (plannerNotes and the v4.2 options off: 0.4.0's focus)
+    assert.equal(loaded.version, "0.4.4c"); assert.equal(loaded.mode, "focus");   // 0.4.3-2's build (plannerNotes and the v4.2 options off: 0.4.0's focus)
     assert.deepEqual(loaded.features, ["file-map", "test-rule", "requirements-check", "implicit-tasks", "compaction-anchor", "step-lists", "request-words"]);
     assert.equal(hooks.tool.file_tasks.description, KYLE_FILE_TASKS);
     assert.equal(hooks.tool.file_tasks.args.tasks.items.properties.details.description, KYLE_DETAILS);

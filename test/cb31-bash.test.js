@@ -105,7 +105,7 @@ async function single(file, opts) { const x = await make(file, opts); await say(
 for (const [impl, file] of Object.entries(IMPLS)) {
   test(`[${impl}] the feature: bash-write-gate with the gate; off with bashWriteGate: false or the gate off`, async () => {
     const f = async (o) => events((await make(file, o)).dir)[0].features;
-    if (!process.env.OTD_IMPL_FILE) assert.equal(events((await make(file)).dir)[0].version, "0.4.4b");
+    if (!process.env.OTD_IMPL_FILE) assert.equal(events((await make(file)).dir)[0].version, "0.4.4c");
     assert.ok((await f()).includes("bash-write-gate"));
     for (const o of [{ bashWriteGate: false }, { todoBeforeWrite: false }, { todo: true }]) assert.equal((await f(o)).includes("bash-write-gate"), false, JSON.stringify(o));
   });
@@ -158,7 +158,7 @@ for (const [impl, file] of Object.entries(IMPLS)) {
 for (const [impl, file] of Object.entries({ src: path.join(HERE, "../src/plugin.js"), dist: path.join(HERE, "../dist/opencode-task-driver.js") })) {
   test(`[${impl}] bashWriteGate off records exactly what 0.4.4-cb3 recorded (runScript, both deliveries, B3's and B2's settings)`, async () => {
     for (const delivery of ["prompt", "file"]) for (const extra of [{}, { todoBeforeWrite: false }, { singleCheck: true }, { todo: true }])
-      assert.deepEqual(await runScript(file, "focus", delivery, { ...extra, bashWriteGate: false, investigateFirst: false, edgeCheck: false }), await runScript(CB3, "focus", delivery, extra), JSON.stringify([delivery, extra]));
+      assert.deepEqual(await runScript(file, "focus", delivery, { ...extra, bashWriteGate: false, investigateFirst: false, edgeCheck: false, improveCheck: false, continueLast: false }), await runScript(CB3, "focus", delivery, extra), JSON.stringify([delivery, extra]));
   });
   test(`[${impl}] cb3's own bash-free gate scenario is unchanged with the bash gate on (edits refused, the list opens them)`, async () => {
     const run = async (f) => {

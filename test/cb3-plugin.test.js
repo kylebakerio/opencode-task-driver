@@ -83,14 +83,14 @@ async function filed(file, opts) {
 for (const [impl, file] of Object.entries(IMPLS)) {
   test(`[${impl}] the features: todo-before-write with 0.4.3-2's step lists and end check, todowrite shown; no list-first gate; off = B2's list`, async () => {
     const feats = async (f, o) => events((await make(f, o)).dir)[0].features;
-    const f = await feats(file, { edgeCheck: false });   // 0.4.4b's own feature: test/v44b-edge.test.js
-    if (!process.env.OTD_IMPL_FILE) assert.equal(events((await make(file)).dir)[0].version, "0.4.4b");
+    const f = await feats(file, { edgeCheck: false, improveCheck: false, continueLast: false });   // 0.4.4b's own feature: test/v44b-edge.test.js
+    if (!process.env.OTD_IMPL_FILE) assert.equal(events((await make(file)).dir)[0].version, "0.4.4c");
     for (const k of ["todo-before-write", "step-lists", "single-todo-end-check", "hide-tools", "single-inert", "choice-gate", "short-close", "plan-line"]) assert.ok(f.includes(k), k);
     for (const k of ["todo-off", "single-todo-first", "single-check", "two-step-close"]) assert.equal(f.includes(k), false, k);
     const b2 = await feats(CB2);
-    assert.deepEqual(await feats(file, { todoBeforeWrite: false, edgeCheck: false }), b2, "off: B2's features exactly");
+    assert.deepEqual(await feats(file, { todoBeforeWrite: false, edgeCheck: false, improveCheck: false, continueLast: false }), b2, "off: B2's features exactly");
     assert.deepEqual([f.filter((k) => !b2.includes(k)).sort(), b2.filter((k) => !f.includes(k))], [["bash-write-gate", "single-todo-end-check", "step-lists", "todo-before-write"], ["todo-off"]]);
-    assert.deepEqual(await feats(file, { todo: true, edgeCheck: false }), await feats(CB2, { todo: true }), "the todo option on: 0.4.3-2's todo mode, no write gate");
+    assert.deepEqual(await feats(file, { todo: true, edgeCheck: false, improveCheck: false, continueLast: false }), await feats(CB2, { todo: true }), "the todo option on: 0.4.3-2's todo mode, no write gate");
     for (const t of [REFUSED]) assert.doesNotMatch(t, LEAK);
   });
 
@@ -200,7 +200,7 @@ for (const [impl, file] of Object.entries(IMPLS)) {
       put("steps", state(x.dir).tasks.map((t) => t.steps));
       return rec;
     };
-    const a = await run(file), b = await run(CB2, { todo: true });
+    const a = await run(file, { improveCheck: false, continueLast: false }), b = await run(CB2, { todo: true });   // 0.4.4c's two: v44c-closing
     assert.equal(a.length, b.length);
     for (let i = 0; i < a.length; i++) assert.deepEqual(a[i], b[i], `step ${i}: ${a[i][0]}`);
     const at = (k) => a.find(([y]) => y === k)[1];
