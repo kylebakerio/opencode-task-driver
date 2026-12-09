@@ -121,7 +121,7 @@ const isV421 = (mode) => mode.startsWith("v4.2.1");
 const isV42 = (mode) => mode.startsWith("v4.2") && !isV421(mode) && !isV422(mode) && !isV431(mode);
 // v4.2.2 runs 0.4.2-3's defaults; the v4.2.1 modes pin 0.4.2-2 (finalReport off)
 // 0.4.4-c1 runs in test/e2e/c1.mjs; every mode here pins 0.4.3-2 or older
-const C1_OFF = { planLine: false, shortClose: false, twoStepClose: false, todo: true, hideTools: false, singleInert: false, shortBash: false };
+const C1_OFF = { planLine: false, shortClose: false, twoStepClose: false, todo: true, hideTools: false, singleInert: false, shortBash: false, improveCheck: false, continueLast: false };   // 0.4.4c: its two off (this older suite pins the builds before it)
 const pluginOptions = (mode) => ({ ...C1_OFF, ...olderOptions(mode) });
 const olderOptions = (mode) => isFocus(mode) ? V4_OFF : isV432(mode) ? { continueTexts: [V4_CONTINUE] } : isV431(mode) ? { continueTexts: [V4_CONTINUE], choiceOneTask: false } : isV422(mode) ? { continueTexts: [V4_CONTINUE], choiceGate: false } : isV421(mode) ? { continueTexts: [V4_CONTINUE], finalReport: false, choiceGate: false } : isV42(mode) ? { continueTexts: [V4_CONTINUE], ...V421_OFF } : mode === "v4.1" ? { continueTexts: [V4_CONTINUE], ...V42_OFF } : isV4(mode) ? { continueTexts: [V4_CONTINUE], plannerNotes: false, ...V42_OFF } : {};
 const OUT = path.resolve(opt("--out", fs.mkdtempSync(path.join(os.tmpdir(), "otd-e2e-"))));
