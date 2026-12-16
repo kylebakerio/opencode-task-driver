@@ -64,7 +64,7 @@ for (const [impl, file] of Object.entries(IMPLS)) {
   test(`[${impl}] the feature: edge-check on by default, off with edgeCheck: false, version 0.4.4b`, async () => {
     const f = async (o) => events((await make(file, o)).dir)[0];
     const on = await f(); assert.ok(on.features.includes("edge-check"));
-    if (!process.env.OTD_IMPL_FILE) assert.match(on.version, /^0\.4\.4[bc]$/);   // 0.4.4c carries 0.4.4b's edge check
+    if (!process.env.OTD_IMPL_FILE) assert.match(on.version, /^(0\.4\.4[bcd]|0\.4\.5|0\.4\.6)$/);   // 0.4.4c / 0.4.4d / 0.4.5 / 0.4.6 carry 0.4.4b's edge check
     const off = await f({ edgeCheck: false }); assert.equal(off.features.includes("edge-check"), false);
     assert.deepEqual(off.features, on.features.filter((k) => k !== "edge-check"));
   });

@@ -221,8 +221,13 @@ export const TaskDriver = async (input, options = {}) => {
                                         single_check: gateOn && options.singleInert !== false && options.singleCheck === true,
                                         todo_before_write: writeGate, bash_write_gate: writeGate && options.bashWriteGate !== false,
                                         investigate_first: writeGate && options.investigateFirst !== false,
+                                        collected_close: options.collectedClose !== false,             // 0.4.5
                                         edge_check: options.edgeCheck !== false,
                                         improve_check: options.improveCheck !== false, continue_last: options.continueLast !== false,   // 0.4.4c
+                                        multi_turn_reset: options.multiTurnReset !== false,            // 0.4.4d
+                                        direct_path: options.directPath !== false,                     // 0.4.5
+                                        divider_split: options.dividerSplit !== false, resume_frame: options.resumeFrame !== false,
+                                        plain_tool_desc: options.plainToolDesc !== false,
                                         two_step_close: gateOn && options.shortClose === false && options.twoStepClose !== false && options.requirementsCheck !== false && options.finalReport !== false } : null;
   const featureList = features ? [...(features.file_map ? ["file-map"] : []), ...(features.test_rule ? ["test-rule"] : []),
                                   ...(features.requirements_check ? ["requirements-check"] : []),
@@ -242,8 +247,13 @@ export const TaskDriver = async (input, options = {}) => {
                                   ...(features.plan_line ? ["plan-line"] : []), ...(features.short_close ? ["short-close"] : []),
                                   ...(features.single_check ? ["single-check"] : []), ...(features.todo_before_write ? ["todo-before-write"] : []),
                                   ...(features.bash_write_gate ? ["bash-write-gate"] : []), ...(features.investigate_first ? ["investigate-first"] : []),
+                                  ...(features.collected_close ? ["collected-close"] : []),
                                   ...(features.edge_check ? ["edge-check"] : []),
-                                  ...(features.improve_check ? ["improve-check"] : []), ...(features.continue_last ? ["continue-last"] : [])] : [];
+                                  ...(features.improve_check ? ["improve-check"] : []), ...(features.continue_last ? ["continue-last"] : []),
+                                  ...(features.multi_turn_reset ? ["multi-turn-reset"] : []),
+                                  ...(features.direct_path ? ["direct-path"] : []), ...(features.divider_split ? ["divider-split"] : []),
+                                  ...(features.resume_frame ? ["resume-frame"] : []),
+                                  ...(features.plain_tool_desc ? ["plain-tool-desc"] : [])] : [];
   const continueTexts = Array.isArray(options.continueTexts) ? options.continueTexts.filter((x) => typeof x === "string" && x.trim()) : [];
   log({ event: "loaded", mode, delivery, version: core.VERSION, ...opts, ...(featureList.length ? { features: featureList } : {}),
         ...(continueTexts.length ? { continue_texts: continueTexts.length } : {}) });
@@ -278,7 +288,7 @@ export const TaskDriver = async (input, options = {}) => {
   const compactingNow = new Set(); // sessions in the middle of a compaction
   const rec = (sid) => {
     let r = recs.get(sid);
-    if (!r) { r = { state: undefined, busy: false, child: false, lastErr: null, cycleErr: null, agent: undefined, model: undefined, firstText: undefined }; recs.set(sid, r); }
+    if (!r) { r = { state: undefined, busy: false, child: false, lastErr: null, cycleErr: null, agent: undefined, model: undefined, firstText: undefined, lastText: null, asstMsgs: new Set() }; recs.set(sid, r); }
     return r;
   };
   const fileOf = (sid) => path.join(dir, String(sid).replace(/[^A-Za-z0-9_-]/g, "_") + ".json");
@@ -359,8 +369,16 @@ export const TaskDriver = async (input, options = {}) => {
     const curBefore = focus ? (core.currentTask(s) || { id: 0 }).id : 0;
     const choiceBefore = focus && features.choice_gate ? (core.choiceRecord(s) || {}).choice : undefined;
     let act = closingNext || core.decide(s, focus && (features.two_step_close || features.single_check) ? { ...opts, finish: r.finish } : opts);
-    if (!act && focus && features.edge_check) act = core.edgeCheckFollowup(s, opts);   // 0.4.4b: after everything 0.4.4 does
-    if (!act && focus && features.improve_check) act = core.improveCheckFollowup(s, opts);   // 0.4.4c: with the edge check off, the first
+    if (!act && focus && features.edge_check) {
+      if (features.collected_close) core.noteClosingSummary(s, r.lastText);
+      act = core.edgeCheckFollowup(s, opts);   // 0.4.4b: after everything 0.4.4 does
+      if (act && features.collected_close) r.lastText = null;
+    }
+    if (!act && focus && features.improve_check) {
+      if (features.collected_close) core.noteClosingSummary(s, r.lastText);
+      act = core.improveCheckFollowup(s, opts);   // 0.4.4c: with the edge check off, the first
+      if (act && features.collected_close) r.lastText = null;
+    }
     if (s.closing && s.closing.wait) { log({ event: "closing-wait", session: sid, finish: s.closing.wait }); delete s.closing.wait; }
     if (act && /^closing-/.test(act.kind)) log({ event: act.kind.replace("closing-", "closing-step-"), session: sid, via: "followup", chars: act.text.length, ...(act.after_ms != null ? { after_ms: act.after_ms } : {}) });
     if (focus && features.choice_gate) {       // v4.3-1: a second stop without the choice proceeds as one task
@@ -386,7 +404,7 @@ export const TaskDriver = async (input, options = {}) => {
   // opencode 1.18.34 picks the newest user message (created, then id) at the top of each step, hands the same objects to
   // messages.transform, and leaves out of the request every tool that message's `tools` sets to false. The marks are made on that
   // object at every step, so nothing is stored, a compaction's own continue turn is covered and a later process starts right.
-  const TASK_TOOLS = Object.keys(LEAN), START_TOOLS = ["start_multi_task", "start_single_task"];
+  const TASK_TOOLS = Object.keys(LEAN), START_TOOLS = ["start_multi_task", "start_single_task", "start_direct"];
   const hides = focus && (features.hide_tools || features.todo_off);
   const registered = new Set();      // every tool id opencode asked a definition for
   let config = null;                 // opencode's merged config (its permission rules, for the log)
@@ -465,9 +483,17 @@ export const TaskDriver = async (input, options = {}) => {
           const info = p.info;
           if (!info || info.role !== "assistant" || !info.sessionID) break;
           const r = rec(info.sessionID);
+          if (info.id) r.asstMsgs.add(info.id);
           r.finish = info.finish;                                  // 0.4.4-c2: how the last reply ended
           if (info.error) r.lastErr = info.error.name || "error";
           else if (info.time && info.time.completed) { r.lastErr = null; r.cycleErr = null; }
+          break;
+        }
+        case "message.part.updated": {
+          const part = p.part;
+          if (!part || part.type !== "text" || !part.sessionID || part.synthetic || !part.text) break;
+          const r = rec(part.sessionID);
+          if (r.asstMsgs.has(part.messageID)) r.lastText = part.text;
           break;
         }
         case "session.compacted": {
@@ -503,6 +529,7 @@ export const TaskDriver = async (input, options = {}) => {
       if (inp.agent) r.agent = inp.agent;
       if (inp.model) r.model = inp.model;
       r.lastErr = null; r.cycleErr = null;
+      r.lastText = null;
       seeMain(sid);
       const s = peek(sid);
       if (focus && !r.child && r.firstText === undefined && !s) r.firstText = userText(out && out.parts, typed) || null;   // a candidate for the request
@@ -514,7 +541,20 @@ export const TaskDriver = async (input, options = {}) => {
         if (ev) log({ session: sid, ...ev });
         delivered = !!ev && ev.event === "delivered";
       }
-      if (implicit && !r.child && !delivered) newRequest(sid, out && out.parts, "message");
+      // 0.4.5: a divider makes the task list (or adds to an open one, with no request task of its own); any other user message
+      // is framed while a list is open
+      const parts = focus && !r.child && !delivered && focusHooks.features.divider_split ? core.dividerSegments(userText(out && out.parts, typed)) : null;
+      const adds = !!parts && !!peek(sid) && core.listOpen(peek(sid));
+      if (implicit && !r.child && !delivered && !adds) newRequest(sid, out && out.parts, "message");
+      if (focus && !r.child && !delivered && (focusHooks.features.divider_split || focusHooks.features.resume_frame)) {
+        const st = peek(sid);
+        if (st) {
+          const d = parts ? core.divideMessage(st, parts, { step: stepKey(sid) }) : null;
+          if (focusHooks.features.resume_frame) core.markUserMessage(st, { divider: !!parts, msg: (out && out.message && out.message.id) || (inp && inp.messageID) || null });
+          save(sid);
+          if (d) log({ session: sid, ...d });
+        }
+      }
     }),
 
     "experimental.chat.messages.transform": async (_inp, out) => guard("messages.transform", () => {
@@ -527,6 +567,7 @@ export const TaskDriver = async (input, options = {}) => {
       if (focus && !rec(sid).child) {
         focusView(sid, msgs, summarizer ? "summarizer" : "request");
         if (!summarizer) anchorView(sid, msgs);                 // v4: never on the summarizer's own view
+        if (!summarizer && focusHooks.features.resume_frame) resumeFrameView(sid, msgs);   // 0.4.5: the list goes with the user's message
       }
       if (summarizer) { compactingNow.delete(sid); return; }   // the summarizer's request
       if (continueLast) continueView(sid, msgs);              // 0.4.4c: opencode's continue turn never reaches the model
@@ -546,15 +587,17 @@ export const TaskDriver = async (input, options = {}) => {
       const s = peek(sid) || core.newState(sid, mode, features);   // no tasks yet: the planning block (nothing saved)
       const key = s.view && s.view.key;
       const block = core.systemBlock(s);
-      if (!block) return;
+      const plainNote = features && features.plain_tool_desc ? core.PLAIN_TOOL_DESC_NOTE : null;
+      const combined = [block, plainNote].filter(Boolean).join("\n\n");
+      if (!combined) return;
       // focus mode: INTO the system prompt, so the request keeps exactly one leading system message. opencode sends each
       // element of this array as its own system message, and some chat templates reject a second one (Qwen3.8 Flash-Next
       // on llama.cpp --jinja: "System message must be at the beginning"); opencode then retries the step without the
       // block. tasks / enforce: a separate element, as in 0.2.0.
       const last = out.system.length - 1;
-      if (focus && last >= 0 && typeof out.system[last] === "string") out.system[last] = `${out.system[last]}\n\n${block}`;
-      else out.system.push(block);
-      if (s.tasks.length && s.view && s.view.key !== key) {
+      if (focus && last >= 0 && typeof out.system[last] === "string") out.system[last] = `${out.system[last]}\n\n${combined}`;
+      else out.system.push(combined);
+      if (block && s.tasks.length && s.view && s.view.key !== key) {
         save(sid);
         log({ event: "shown", session: sid, key: s.view.key, chars: block.length });
         const rep = focus && features.final_report ? core.reportSizes(s) : null;   // v4.2.2: the reports, once every task is closed
@@ -635,6 +678,21 @@ export const TaskDriver = async (input, options = {}) => {
     save(sid);
     log({ session: sid, ...e, via });
     if (e.plan_phase_ended) log({ event: "plan-phase-ended", session: sid, why: e.plan_phase_ended });
+  }
+
+  // 0.4.5 (resume_frame): the user's message that arrived while a task list is open is given the list with it, on every step of
+  // that request (the frame is not stored in the conversation; core.frameFor says what it is)
+  function resumeFrameView(sid, msgs) {
+    const s = peek(sid);
+    const text = s && core.frameFor(s);
+    if (!text) return;
+    const want = s.frame && s.frame.msg;
+    const users = msgs.filter((m) => m.info && m.info.role === "user");
+    const u = want ? users.find((m) => m.info.id === want) : users[users.length - 1];
+    if (!u) return;
+    const id = `${u.info.id}-resume-frame`;
+    if ((u.parts || []).some((p) => p && p.id === id)) return;
+    u.parts = [...(u.parts || []), { id, sessionID: sid, messageID: u.info.id, type: "text", text, synthetic: true }];
   }
 
   // v4: the compaction anchor on the model's view (after the clean slate); logged once per summary
@@ -798,7 +856,8 @@ export const TaskDriver = async (input, options = {}) => {
         if (!s) return;
         const at = { step: stepKey(sid), args: out && out.args };
         const late = inert && inp.tool === "invalid" && at.args && TASK_TOOLS.includes(at.args.tool) && unavailable(at.args);   // 0.4.4-c1: not a malformed filing
-        verdict = (features.choice_gate ? core.choiceGate(s, inp.tool, at) || core.todoFirstGate(s, inp.tool, at) : null)
+        verdict = (features.direct_path ? core.directGate(s, inp.tool, at) : null)   // 0.4.5: a direct request makes no file change
+          || (features.choice_gate ? core.choiceGate(s, inp.tool, at) || core.todoFirstGate(s, inp.tool, at) : null)
           || (late ? null : core.fileFirstGate(s, inp.tool, at))   // v4.3-1: the choice first, then (single) the todo list first
           || (features.todo_before_write ? core.writeGate(s, inp.tool, at) : null);   // 0.4.4-cb3: the task's step list before its first change
         if (!verdict) {
@@ -850,7 +909,71 @@ export const TaskDriver = async (input, options = {}) => {
     if (t === null && !unmatched.has(id)) { unmatched.add(id); log({ event: "trim-unmatched", tool: id, chars: String(out.description || "").length }); }
     return t;
   };
-  if (leanHook || hides || (focus && features.short_bash)) {
+  if (leanHook || hides || (focus && features.short_bash) || (features && features.plain_tool_desc)) {
+    const PLAIN_DESC_PROP = {
+      type: "string",
+      description: "Short plain-English summary (1 brief phrase or sentence) of what this tool call does and why, shown to the user above the call.",
+    };
+    const isOptionalAstType = (t) => {
+      if (!t || typeof t !== "object") return false;
+      if (t._tag === "Union" && Array.isArray(t.types) && t.types.some((x) => x && x._tag === "Undefined")) return true;
+      if (t.context && t.context.isOptional) return true;
+      if (Array.isArray(t.encoding) && t.encoding.some((e) => e && e.to && isOptionalAstType(e.to))) return true;
+      return false;
+    };
+    const astAnnotations = (ast) => {
+      if (!ast || typeof ast !== "object") return {};
+      const outA = {};
+      const ann = ast.annotations || (Array.isArray(ast.encoding) && ast.encoding[0] && ast.encoding[0].to && ast.encoding[0].to.annotations);
+      if (ann && typeof ann.description === "string") outA.description = ann.description;
+      if (ann && ann.default !== undefined) outA.default = ann.default;
+      return outA;
+    };
+    const astToJsonSchema = (ast) => {
+      if (!ast || typeof ast !== "object") return {};
+      const meta = astAnnotations(ast);
+      switch (ast._tag) {
+        case "String": return { type: "string", ...meta };
+        case "Number": return { type: "number", ...meta };
+        case "Boolean": return { type: "boolean", ...meta };
+        case "Literal": return { enum: [ast.literal], ...meta };
+        case "Enums": return { enum: Array.isArray(ast.enums) ? ast.enums.map((e) => e[1]) : [], ...meta };
+        case "Arrays": {
+          const itemAst = (ast.rest && ast.rest[0] && (ast.rest[0].type || ast.rest[0])) || (ast.elements && ast.elements[0] && (ast.elements[0].type || ast.elements[0])) || null;
+          return { type: "array", items: itemAst ? astToJsonSchema(itemAst) : {}, ...meta };
+        }
+        case "Objects": {
+          const props = {}, req = [];
+          for (const ps of ast.propertySignatures || []) {
+            props[ps.name] = astToJsonSchema(ps.type);
+            if (!ps.isOptional && !isOptionalAstType(ps.type)) req.push(ps.name);
+          }
+          return { type: "object", properties: props, required: req, ...meta };
+        }
+        case "Union": {
+          const types = (ast.types || []).filter((t) => t && t._tag !== "Undefined");
+          if (types.length === 1) return { ...astToJsonSchema(types[0]), ...meta };
+          if (types.length && types.every((t) => t._tag === "Literal")) return { enum: types.map((t) => t.literal), ...meta };
+          return types.length ? { anyOf: types.map(astToJsonSchema), ...meta } : { ...meta };
+        }
+        case "Transformation":
+        case "Refinement": return { ...astToJsonSchema(ast.from), ...meta };
+        default: return { ...meta };
+      }
+    };
+    const withPlainEnglishSchema = (out) => {
+      let js = null;
+      if (out.jsonSchema && typeof out.jsonSchema === "object") {
+        js = { ...out.jsonSchema, properties: { ...(out.jsonSchema.properties || {}) }, required: Array.isArray(out.jsonSchema.required) ? [...out.jsonSchema.required] : [] };
+      } else if (out.parameters && out.parameters.ast) {
+        js = { $schema: "https://json-schema.org/draft/2020-12/schema", ...astToJsonSchema(out.parameters.ast) };
+      }
+      if (!js || typeof js !== "object") return;
+      js.properties = { ...(js.properties || {}), plain_english_description: { ...PLAIN_DESC_PROP } };
+      js.required = Array.isArray(js.required) ? [...js.required] : [];
+      if (!js.required.includes("plain_english_description")) js.required.push("plain_english_description");
+      out.jsonSchema = js;
+    };
     hooks["tool.definition"] = async (inp, out) => guard("tool.definition", () => {
       const id = inp && inp.toolID;
       if (hides && id) registered.add(String(id));
@@ -859,9 +982,28 @@ export const TaskDriver = async (input, options = {}) => {
         out.description = t;
         const sha = crypto.createHash("sha256").update(t).digest("hex").slice(0, 12);
         if (!seenText.has(id + sha)) { seenText.add(id + sha); log({ event: "tool-text", tool: id, chars: t.length, sha }); }
-        return;
+      } else if (leanHook) {
+        leanHook(inp, out);
       }
-      if (leanHook) leanHook(inp, out);
+      if (features && features.plain_tool_desc && out) {
+        withPlainEnglishSchema(out);
+      }
+    });
+  }
+  if (focus && features.collected_close) {
+    hooks["experimental.text.complete"] = async (inp, out) => guard("text.complete", () => {
+      const sid = inp && inp.sessionID;
+      if (!sid || rec(sid).child || !out || typeof out.text !== "string") return;
+      const r = rec(sid);
+      if (out.text.trim()) r.lastText = out.text;
+      const s = peek(sid);
+      if (!s) return;
+      const res = core.collectOnImprove(s, out.text);
+      if (res) {
+        out.text = res.text;
+        save(sid);
+        log({ event: "collected-close", session: sid, chars: res.text.length });
+      }
     });
   }
   return hooks;
@@ -963,7 +1105,8 @@ function tools({ stateFor, save, log, opts, focusHooks }) {
   // trial's, verbatim. start_multi_task = start_task_list (its result, the started list); start_single_task = no list.
   const choosing = focus && !!focusHooks.features.start_gate && !!focusHooks.features.choice_gate;
   const choice = (which) => async (_args, ctx) => run(ctx, (s) => {
-    const r = core.startChoice(s, which, { step: ctx && ctx.sessionID ? focusHooks.stepKey(ctx.sessionID) : undefined });
+    const step = ctx && ctx.sessionID ? focusHooks.stepKey(ctx.sessionID) : undefined;
+    const r = which === "direct" ? core.startDirect(s, { step }) : core.startChoice(s, which, { step });   // 0.4.5: start_direct
     // 0.4.4-c1 (hideTools): the reply that starts the list carries the six tools' full texts
     if (!focusHooks.features.hide_tools || ![r.event, ...(r.also || [])].some((e) => e && e.event === "started")) return r;
     return { ...r, output: `${r.output}\n\n${core.TASK_TOOLS_HEAD}\n${Object.keys(LEAN).map((k) => `- ${k}: ${table[k].description}`).join("\n")}` };
@@ -974,6 +1117,11 @@ function tools({ stateFor, save, log, opts, focusHooks }) {
       args: {},
       execute: choice("multi"),
     },
+    ...(focusHooks.features.direct_path ? { start_direct: {
+      description: "Call this before you start working when the request needs no todo list and no task list: you answer it or look something up, with no change to any file. Calling start_single_task() later is how you make changes.",
+      args: {},
+      execute: choice("direct"),
+    } } : {}),
     start_single_task: {
       description: "Call this before you start working when the user's request is one task (even if it may have many sub-tasks as you work towards completion).",
       args: {},
@@ -1009,8 +1157,9 @@ function tools({ stateFor, save, log, opts, focusHooks }) {
           const sid = ctx && ctx.sessionID;
           const known = sid ? stateFor(sid) : null;
           const at = {};
-          if (known && !known.tasks.some((t) => !t.implicit)) {     // about to file (v4: over the request as task 1): the request and the git snapshot go with the list
-            at.request = await focusHooks.firstRequest(sid);
+          const curNow = known ? core.currentTask(known) : null;
+          if (known && (!known.tasks.some((t) => !t.implicit) || !curNow)) {     // about to file (v4: over the request as task 1, or a fresh turn batch)
+            at.request = (curNow && curNow.implicit && curNow.details) || (!known.batch ? await focusHooks.firstRequest(sid) : undefined);
             at.git = focusHooks.gitStart();
             at.files = focusHooks.gitFiles({ git: at.git });
           }
@@ -1026,10 +1175,11 @@ function tools({ stateFor, save, log, opts, focusHooks }) {
         : async (args, ctx) => run(ctx, (s) => core.fileTasks(s, fileArgs(args))),
     },
     add_task: {
-      description: words
+      description: (words
         ? W("Add one more task to the task list, for a separate problem found while working.", "Add one more task to the task list, for a separate task found while working.")
         : W("Add one more task to the task list, for a separate problem found while working. Write it as completely as file_tasks asks.",
-          "Add one more task to the task list, for a separate task found while working. Write it as completely as file_tasks asks."),
+          "Add one more task to the task list, for a separate task found while working. Write it as completely as file_tasks asks."))
+        + (focusHooks && focusHooks.features.resume_frame ? " Work you find that should wait until the rest of the list is done goes here too: it is added to the end." : ""),
       args: {
         title: str(W("A short name for the problem.", "A short name for the task.")),
         details: str(words ? W("What the problem is.", "What the task is.") : W("Everything that matters for this problem, written out in full.", "Everything that matters for this task, written out in full.")),

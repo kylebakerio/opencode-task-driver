@@ -31,7 +31,7 @@ let clock = 1000;
 async function make(file, opts = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), "otd-cb4-"))) {
   delete process.env.OPENCODE_TASK_DRIVER;
   const mod = await import(pathToFileURL(file).href);
-  return { hooks: await mod.TaskDriver({ client: { session: {} }, directory: "/nonexistent-dir" }, { dir, delivery: "file", mode: "focus", continueTexts: ["Please continue."], ...opts }), dir };
+  return { hooks: await mod.TaskDriver({ client: { session: {} }, directory: "/nonexistent-dir" }, { dir, delivery: "file", mode: "focus", continueTexts: ["Please continue."], plainToolDesc: false, ...opts }), dir };
 }
 const say = (hooks, text) => hooks["chat.message"]({ sessionID: SID, agent: "build" }, { message: {}, parts: [{ type: "text", text }] });
 async function request(hooks) {
@@ -77,7 +77,7 @@ test("the three texts: plain workflow words, nothing about the benchmark", () =>
 for (const [impl, file] of Object.entries(IMPLS)) {
   test(`[${impl}] the feature: investigate-first with the gate; off with investigateFirst: false, the gate off or the todo option`, async () => {
     const f = async (o) => events((await make(file, o)).dir)[0].features;
-    if (!process.env.OTD_IMPL_FILE) assert.equal(events((await make(file)).dir)[0].version, "0.4.4c");
+    if (!process.env.OTD_IMPL_FILE) assert.equal(events((await make(file)).dir)[0].version, "0.4.6");
     const on = await f(); for (const k of ["investigate-first", "todo-before-write", "bash-write-gate", "plan-line"]) assert.ok(on.includes(k), k);
     for (const o of [{ investigateFirst: false }, { todoBeforeWrite: false }, { todo: true }]) assert.equal((await f(o)).includes("investigate-first"), false, JSON.stringify(o));
     assert.deepEqual(await f({ investigateFirst: false }), on.filter((k) => k !== "investigate-first"));
@@ -111,6 +111,6 @@ for (const [impl, file] of Object.entries(IMPLS)) {
 for (const [impl, file] of Object.entries({ src: path.join(HERE, "../src/plugin.js"), dist: path.join(HERE, "../dist/opencode-task-driver.js") })) {
   test(`[${impl}] investigateFirst off records exactly what 0.4.4-cb3.1 recorded (runScript, both deliveries)`, async () => {
     for (const delivery of ["prompt", "file"]) for (const extra of [{}, { singleCheck: true }, { bashWriteGate: false }, { todoBeforeWrite: false }, { todo: true }])
-      assert.deepEqual(await runScript(file, "focus", delivery, { ...extra, investigateFirst: false, edgeCheck: false, improveCheck: false, continueLast: false }), await runScript(CB31, "focus", delivery, extra), JSON.stringify([delivery, extra]));
+      assert.deepEqual(await runScript(file, "focus", delivery, { ...extra, investigateFirst: false, edgeCheck: false, improveCheck: false, continueLast: false, multiTurnReset: false, directPath: false, dividerSplit: false, resumeFrame: false, collectedClose: false, plainToolDesc: false }), await runScript(CB31, "focus", delivery, extra), JSON.stringify([delivery, extra]));
   });
 }

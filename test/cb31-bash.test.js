@@ -90,7 +90,7 @@ test("the 0.4.4-cb3 fixture is B3's first build (sha256 pinned)", () => {
 async function make(file, opts = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), "otd-cb31-"))) {
   delete process.env.OPENCODE_TASK_DRIVER;
   const mod = await import(pathToFileURL(file).href);
-  return { hooks: await mod.TaskDriver({ client: { session: {} }, directory: "/nonexistent-dir" }, { dir, delivery: "file", mode: "focus", continueTexts: ["Please continue."], investigateFirst: false, ...opts }), dir };
+  return { hooks: await mod.TaskDriver({ client: { session: {} }, directory: "/nonexistent-dir" }, { dir, delivery: "file", mode: "focus", continueTexts: ["Please continue."], investigateFirst: false, plainToolDesc: false, ...opts }), dir };
 }
 const say = (hooks, text) => hooks["chat.message"]({ sessionID: SID, agent: "build" }, { message: {}, parts: [{ type: "text", text }] });
 const step = async (hooks) => { await hooks["experimental.chat.messages.transform"]({}, { messages: [{ info: { id: "u" + clock, sessionID: SID, role: "user", time: { created: clock++ } }, parts: [] }] }); };
@@ -105,7 +105,7 @@ async function single(file, opts) { const x = await make(file, opts); await say(
 for (const [impl, file] of Object.entries(IMPLS)) {
   test(`[${impl}] the feature: bash-write-gate with the gate; off with bashWriteGate: false or the gate off`, async () => {
     const f = async (o) => events((await make(file, o)).dir)[0].features;
-    if (!process.env.OTD_IMPL_FILE) assert.equal(events((await make(file)).dir)[0].version, "0.4.4c");
+    if (!process.env.OTD_IMPL_FILE) assert.equal(events((await make(file)).dir)[0].version, "0.4.6");
     assert.ok((await f()).includes("bash-write-gate"));
     for (const o of [{ bashWriteGate: false }, { todoBeforeWrite: false }, { todo: true }]) assert.equal((await f(o)).includes("bash-write-gate"), false, JSON.stringify(o));
   });
@@ -158,7 +158,7 @@ for (const [impl, file] of Object.entries(IMPLS)) {
 for (const [impl, file] of Object.entries({ src: path.join(HERE, "../src/plugin.js"), dist: path.join(HERE, "../dist/opencode-task-driver.js") })) {
   test(`[${impl}] bashWriteGate off records exactly what 0.4.4-cb3 recorded (runScript, both deliveries, B3's and B2's settings)`, async () => {
     for (const delivery of ["prompt", "file"]) for (const extra of [{}, { todoBeforeWrite: false }, { singleCheck: true }, { todo: true }])
-      assert.deepEqual(await runScript(file, "focus", delivery, { ...extra, bashWriteGate: false, investigateFirst: false, edgeCheck: false, improveCheck: false, continueLast: false }), await runScript(CB3, "focus", delivery, extra), JSON.stringify([delivery, extra]));
+      assert.deepEqual(await runScript(file, "focus", delivery, { ...extra, bashWriteGate: false, investigateFirst: false, edgeCheck: false, improveCheck: false, continueLast: false, multiTurnReset: false, directPath: false, dividerSplit: false, resumeFrame: false, collectedClose: false, plainToolDesc: false }), await runScript(CB3, "focus", delivery, extra), JSON.stringify([delivery, extra]));
   });
   test(`[${impl}] cb3's own bash-free gate scenario is unchanged with the bash gate on (edits refused, the list opens them)`, async () => {
     const run = async (f) => {

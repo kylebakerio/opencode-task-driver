@@ -18,6 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runScript } from "./script.mjs";
+import { V44D_OFF } from "./v4-off.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const V44B = path.join(HERE, "fixtures/opencode-task-driver-0.4.4b.js");
@@ -33,7 +34,7 @@ const ev = (type, properties) => ({ event: { type, properties } });
 async function make(file, opts = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), "otd-close-"))) {
   delete process.env.OPENCODE_TASK_DRIVER;
   const mod = await import(pathToFileURL(file).href + "?" + Math.random());
-  return { hooks: await mod.TaskDriver({ client: { session: {} }, directory: "/nonexistent-dir" }, { dir, delivery: "file", mode: "focus", continueTexts: ["Please continue."], ...opts }), dir };
+  return { hooks: await mod.TaskDriver({ client: { session: {} }, directory: "/nonexistent-dir" }, { dir, delivery: "file", mode: "focus", continueTexts: ["Please continue."], ...V44D_OFF, ...opts }), dir };
 }
 const say = (hooks, text, sid = SID) => hooks["chat.message"]({ sessionID: sid, agent: "build" }, { message: {}, parts: [{ type: "text", text }] });
 const events = (dir) => fs.readFileSync(path.join(dir, ".events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -79,7 +80,7 @@ for (const [impl, file] of Object.entries(IMPLS)) {
   test(`[${impl}] the features: improve-check and continue-last on by default, each off by its option; version 0.4.4c`, async () => {
     const f = async (o) => events((await make(file, o)).dir)[0];
     const on = await f(); assert.ok(on.features.includes("improve-check")); assert.ok(on.features.includes("continue-last"));
-    if (!process.env.OTD_IMPL_FILE) assert.equal(on.version, "0.4.4c");
+    if (!process.env.OTD_IMPL_FILE) assert.equal(on.version, "0.4.6");
     const off = await f({ improveCheck: false, continueLast: false });
     assert.deepEqual(off.features, on.features.filter((k) => k !== "improve-check" && k !== "continue-last"));
   });
@@ -189,7 +190,7 @@ for (const [impl, file] of Object.entries(process.env.OTD_IMPL_FILE ? {} : IMPLS
     for (const [label, extra] of [["defaults", {}], ["edgeCheck off", { edgeCheck: false }], ["todo on", { todo: true }], ["shortClose off", { shortClose: false }]]) {
       test(`[${impl}] focus with improveCheck and continueLast off, ${label} (delivery ${delivery}): records exactly what 0.4.4b recorded`, async () => {
         const old = await runScript(V44B, "focus", delivery, extra);
-        const cur = await runScript(file, "focus", delivery, { ...extra, improveCheck: false, continueLast: false });
+        const cur = await runScript(file, "focus", delivery, { ...extra, improveCheck: false, continueLast: false, ...V44D_OFF });
         assert.equal(cur.length, old.length);
         for (let i = 0; i < old.length; i++) assert.deepEqual(cur[i], old[i], `step ${i}: ${old[i][0]}`);
       });

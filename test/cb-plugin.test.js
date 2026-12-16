@@ -21,7 +21,7 @@ const ev = (type, properties) => ({ event: { type, properties } });
 async function make(file, opts = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), "otd-cb-"))) {
   delete process.env.OPENCODE_TASK_DRIVER;
   const mod = await import(pathToFileURL(file).href);
-  return { hooks: await mod.TaskDriver({ client: { session: {} }, directory: "/nonexistent-dir" }, { dir, delivery: "file", mode: "focus", continueTexts: ["Please continue."], investigateFirst: false, ...opts }), dir };
+  return { hooks: await mod.TaskDriver({ client: { session: {} }, directory: "/nonexistent-dir" }, { dir, delivery: "file", mode: "focus", continueTexts: ["Please continue."], investigateFirst: false, collectedClose: false, ...opts }), dir };
 }
 const say = (hooks, text) => hooks["chat.message"]({ sessionID: SID, agent: "build" }, { message: {}, parts: [{ type: "text", text }] });
 const events = (dir) => fs.readFileSync(path.join(dir, ".events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -43,7 +43,7 @@ const pass = async (x, k = 4) => { for (let i = 0; i < k; i++) { await idle(x.ho
 for (const [impl, file] of Object.entries(IMPLS)) {
   test(`[${impl}] the features: the plan line and the short close on, two steps and the single check off`, async () => {
     const f = events((await make(file)).dir)[0];
-    if (!process.env.OTD_IMPL_FILE) assert.equal(f.version, "0.4.4c");
+    if (!process.env.OTD_IMPL_FILE) assert.equal(f.version, "0.4.6");
     assert.deepEqual(["plan-line", "short-close", "two-step-close", "single-check"].map((k) => f.features.includes(k)), [true, true, false, false]);
     const feats = async (o) => { const g = events((await make(file, o)).dir)[0].features; return ["plan-line", "short-close", "two-step-close", "single-check"].map((k) => g.includes(k)); };
     assert.deepEqual(await feats({ singleCheck: true }), [true, true, false, true]);

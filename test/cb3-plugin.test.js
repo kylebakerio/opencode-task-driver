@@ -32,7 +32,7 @@ let clock = 1000;
 async function make(file, opts = {}, dir = fs.mkdtempSync(path.join(os.tmpdir(), "otd-cb3-"))) {
   delete process.env.OPENCODE_TASK_DRIVER;
   const mod = await import(pathToFileURL(file).href);
-  const hooks = await mod.TaskDriver({ client: { session: {} }, directory: "/nonexistent-dir" }, { dir, delivery: "file", mode: "focus", continueTexts: ["Please continue."], investigateFirst: false, ...opts });
+  const hooks = await mod.TaskDriver({ client: { session: {} }, directory: "/nonexistent-dir" }, { dir, delivery: "file", mode: "focus", continueTexts: ["Please continue."], investigateFirst: false, plainToolDesc: false, ...opts });
   if (hooks.config) await hooks.config({ permission: { bash: "allow", question: "deny" }, tools: {} });
   return { hooks, dir };
 }
@@ -83,14 +83,14 @@ async function filed(file, opts) {
 for (const [impl, file] of Object.entries(IMPLS)) {
   test(`[${impl}] the features: todo-before-write with 0.4.3-2's step lists and end check, todowrite shown; no list-first gate; off = B2's list`, async () => {
     const feats = async (f, o) => events((await make(f, o)).dir)[0].features;
-    const f = await feats(file, { edgeCheck: false, improveCheck: false, continueLast: false });   // 0.4.4b's own feature: test/v44b-edge.test.js
-    if (!process.env.OTD_IMPL_FILE) assert.equal(events((await make(file)).dir)[0].version, "0.4.4c");
+    const f = await feats(file, { edgeCheck: false, improveCheck: false, continueLast: false, multiTurnReset: false, directPath: false, dividerSplit: false, resumeFrame: false, collectedClose: false, plainToolDesc: false });   // 0.4.4b-d options off
+    if (!process.env.OTD_IMPL_FILE) assert.equal(events((await make(file)).dir)[0].version, "0.4.6");
     for (const k of ["todo-before-write", "step-lists", "single-todo-end-check", "hide-tools", "single-inert", "choice-gate", "short-close", "plan-line"]) assert.ok(f.includes(k), k);
     for (const k of ["todo-off", "single-todo-first", "single-check", "two-step-close"]) assert.equal(f.includes(k), false, k);
     const b2 = await feats(CB2);
-    assert.deepEqual(await feats(file, { todoBeforeWrite: false, edgeCheck: false, improveCheck: false, continueLast: false }), b2, "off: B2's features exactly");
+    assert.deepEqual(await feats(file, { todoBeforeWrite: false, edgeCheck: false, improveCheck: false, continueLast: false, multiTurnReset: false, directPath: false, dividerSplit: false, resumeFrame: false, collectedClose: false, plainToolDesc: false }), b2, "off: B2's features exactly");
     assert.deepEqual([f.filter((k) => !b2.includes(k)).sort(), b2.filter((k) => !f.includes(k))], [["bash-write-gate", "single-todo-end-check", "step-lists", "todo-before-write"], ["todo-off"]]);
-    assert.deepEqual(await feats(file, { todo: true, edgeCheck: false, improveCheck: false, continueLast: false }), await feats(CB2, { todo: true }), "the todo option on: 0.4.3-2's todo mode, no write gate");
+    assert.deepEqual(await feats(file, { todo: true, edgeCheck: false, improveCheck: false, continueLast: false, multiTurnReset: false, directPath: false, dividerSplit: false, resumeFrame: false, collectedClose: false, plainToolDesc: false }), await feats(CB2, { todo: true }), "the todo option on: 0.4.3-2's todo mode, no write gate");
     for (const t of [REFUSED]) assert.doesNotMatch(t, LEAK);
   });
 
@@ -149,7 +149,7 @@ for (const [impl, file] of Object.entries(IMPLS)) {
   });
 
   test(`[${impl}] a composite: the choice and file-first gates first; then each task needs its own list -- task 1's does not open task 2`, async () => {
-    const x = await make(file); await say(x.hooks, "Fix A. Also B."); await request(x.hooks);
+    const x = await make(file, { directPath: false, dividerSplit: false, resumeFrame: false, collectedClose: false }); await say(x.hooks, "Fix A. Also B."); await request(x.hooks);
     assert.match(await call(x.hooks, "edit", {}), /^Not run: before anything else, call start_single_task\(\) or start_multi_task\(\)/, "the choice gate's text");
     await x.hooks.tool.start_multi_task.execute({}, ctx()); await request(x.hooks);
     assert.match(await call(x.hooks, "edit", {}), /^Not run: the task list is started and its tasks are not filed yet/, "the file-first gate's text");
@@ -200,7 +200,7 @@ for (const [impl, file] of Object.entries(IMPLS)) {
       put("steps", state(x.dir).tasks.map((t) => t.steps));
       return rec;
     };
-    const a = await run(file, { improveCheck: false, continueLast: false }), b = await run(CB2, { todo: true });   // 0.4.4c's two: v44c-closing
+    const a = await run(file, { improveCheck: false, continueLast: false, multiTurnReset: false, directPath: false, dividerSplit: false, resumeFrame: false, collectedClose: false }), b = await run(CB2, { todo: true });   // 0.4.4c/d options off: cb2 parity
     assert.equal(a.length, b.length);
     for (let i = 0; i < a.length; i++) assert.deepEqual(a[i], b[i], `step ${i}: ${a[i][0]}`);
     const at = (k) => a.find(([y]) => y === k)[1];

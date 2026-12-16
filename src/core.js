@@ -4,7 +4,9 @@
 // Every string in this file that starts with a capital letter and ends up in a tool result, the system prompt or a
 // follow-up prompt is visible to the model. Keep it plain workflow language.
 
-export const VERSION = "0.4.4c";
+export const VERSION = "0.4.6";
+
+export const PLAIN_TOOL_DESC_NOTE = "Tool calls: every tool schema includes a required `plain_english_description` string field — always fill it with one short, plain-English phrase describing what the call does and why (shown to the user).";
 
 export const DEFAULTS = Object.freeze({
   maxNudgesPerTask: 2,   // follow-up prompts for one task before it is set aside as unfinished
@@ -91,11 +93,15 @@ const CB4_KEYS = ["investigate_first"];
 const V44B_KEYS = ["edge_check"];
 // 0.4.4c: kept only when on, so with both off the state (and everything shown) is 0.4.4b's
 const V44C_KEYS = ["improve_check", "continue_last"];
+// 0.4.5: kept only when on, so with them off the state (and everything shown) is 0.4.4d's
+const V45_KEYS = ["direct_path", "divider_split", "resume_frame", "collected_close"];
+// 0.4.4d: kept only when on, so with it off the state (and everything shown) is 0.4.4c's
+const V44D_KEYS = ["multi_turn_reset"];
 export function setFeatures(state, features) {
   const on = (k) => !!(features && features[k]);
   const f = { file_map: on("file_map"), test_rule: on("test_rule"), requirements_check: on("requirements_check") };
   const v4 = { implicit_tasks: on("implicit_tasks"), compaction_anchor: on("compaction_anchor"), step_lists: on("step_lists"), request_words: on("request_words") };
-  if (Object.values(v4).some(Boolean) || on("planner_notes") || V42_KEYS.some(on) || V421_KEYS.some(on) || V422_KEYS.some(on) || V431_KEYS.some(on) || V432_KEYS.some(on) || C1_KEYS.some(on) || C2_KEYS.some(on) || CB_KEYS.some(on) || CB3_KEYS.some(on) || CB4_KEYS.some(on) || V44B_KEYS.some(on) || V44C_KEYS.some(on)) Object.assign(f, v4);
+  if (Object.values(v4).some(Boolean) || on("planner_notes") || V42_KEYS.some(on) || V421_KEYS.some(on) || V422_KEYS.some(on) || V431_KEYS.some(on) || V432_KEYS.some(on) || C1_KEYS.some(on) || C2_KEYS.some(on) || CB_KEYS.some(on) || CB3_KEYS.some(on) || CB4_KEYS.some(on) || V44B_KEYS.some(on) || V44C_KEYS.some(on) || V44D_KEYS.some(on) || V45_KEYS.some(on)) Object.assign(f, v4);
   if (on("planner_notes")) f.planner_notes = true;
   for (const k of V42_KEYS) if (on(k)) f[k] = true;
   for (const k of V421_KEYS) if (on(k)) f[k] = true;
@@ -109,6 +115,8 @@ export function setFeatures(state, features) {
   for (const k of CB4_KEYS) if (on(k)) f[k] = true;
   for (const k of V44B_KEYS) if (on(k)) f[k] = true;
   for (const k of V44C_KEYS) if (on(k)) f[k] = true;
+  for (const k of V44D_KEYS) if (on(k)) f[k] = true;
+  for (const k of V45_KEYS) if (on(k)) f[k] = true;
   if (state.mode === "focus" && Object.values(f).some(Boolean)) state.features = f;
   else delete state.features;
   return state;
@@ -130,6 +138,34 @@ const todoOn = (state) => !featureOn(state, "todo_off");
 // 0.4.4-c1 (single_inert): the six task-list tools do nothing outside a task list, and a one-task request never gets the closing request
 const inertOn = (state) => choiceOn(state) && featureOn(state, "single_inert");
 const stepsOn = (state) => featureOn(state, "step_lists") && todoOn(state);
+const multiTurnResetOn = (state) => featureOn(state, "multi_turn_reset");
+
+// 0.4.4d: once all filed tasks of a batch are closed, a new turn (or a fresh file_tasks call) clears the finished
+// batch so choices, gates, task numbering, closing passes and caps start fresh; open batches keep add_task appending.
+function resetFinishedBatch(state) {
+  const archived = state.tasks.length;
+  const prevB = state.boundary;
+  const bn = Math.max(state.boundary_seq || 0, prevB ? prevB.n : 0);
+  if (bn > 0) state.boundary_seq = bn;
+  state.batch = (state.batch || 0) + 1;
+  state.total_prompts = (state.total_prompts || 0) + (state.prompts || 0);
+  state.tasks = [];
+  state.request = null;
+  state.view = null;
+  // Preserve the boundary cutoff across batch resets so prior turns stay hidden from model/compaction context
+  state.boundary = prevB
+    ? { n: prevB.n, task: 0, at: prevB.at, message: prevB.message || null, start_text: null, ...(prevB.hollow_at ? { hollow_at: prevB.hollow_at } : {}), after_reset: true }
+    : null;
+  state.final_pass = null;
+  if ("closing" in state) delete state.closing;
+  state.started = null;
+  state.stopped = null;
+  state.prompts = 0;
+  if (fileFirstOn(state)) Object.assign(fileFirstOf(state), { round: 0, failed_round: 0, step: null, failed_step: null, cancelled: null });
+  if (closingOn(state)) state.edge = { wrote: false, sent: false };
+  return archived;
+}
+
 const hasFiled = (state) => state.tasks.some((t) => !t.implicit);
 // v4.1 (0.4.1): planner_notes -- a filed task may carry the model's notes from a first look at the code (file_tasks'
 // optional `notes`), kept apart from its text and shown, labelled as not verified, in that task's context only
@@ -557,9 +593,15 @@ export function compactionContext(state) {
 export const FINAL_SUMMARY = "Then end with your final summary for the user: build it from the tasks' reports in the task context, brought up to date with anything this last step found or changed.";
 // 0.4.4-cb (short_close; Kyle 12-01): the closing request of a filed list is this one message (both routes)
 export const SHORT_CLOSE = "Run the project's tests once and fix what your changes broke. Then give your final summary, built from the tasks' reports.";
+export const COLLECTED_SUMMARY_HEAD = "## Summary";
+export const COLLECTED_IMPROVE_HEAD = "## Suggested improvements";
+export const SHORT_CLOSE_COLLECTED_NOWRITE = 'Give your final response for the user with two Markdown sections headed "## Summary" (built from the tasks\' reports) and "## Suggested improvements" ("None." if none).';
 const shortCloseOn = (state) => featureOn(state, "short_close") && requirementsCheckOn(state) && reportOn(state);
 function finalPassText(state) {
-  if (shortCloseOn(state)) return `${closing1(state).split("\n")[0]}\n${SHORT_CLOSE}`;
+  if (shortCloseOn(state)) {
+    if (collectedCloseOn(state) && !(state.edge && state.edge.wrote)) return `${closing1(state).split("\n")[0]}\n${SHORT_CLOSE_COLLECTED_NOWRITE}`;
+    return `${closing1(state).split("\n")[0]}\n${SHORT_CLOSE}`;
+  }
   const text = finalPassBase(state);
   return reportOn(state) ? text.replace(/ Then stop\.$/, ` ${FINAL_SUMMARY}`) : text;
 }
@@ -640,9 +682,12 @@ function newTask(state, id, t, implicit = false) {
 // the work began, the changed files now); ignored in the other modes.
 export function fileTasks(state, rawTasks, at = {}) {
   const cur0 = currentTask(state);
-  const over = implicitOn(state) && cur0 && cur0.implicit ? cur0 : null;   // v4: the filed list takes over from the request
+  const resetClosed = multiTurnResetOn(state) && state.tasks.length > 0 && hasFiled(state) && !cur0;
+  if (resetClosed) resetFinishedBatch(state);
+  const curAfterReset = currentTask(state);
+  const over = implicitOn(state) && curAfterReset && curAfterReset.implicit ? curAfterReset : null;   // v4: the filed list takes over from the request
   // v4: the model closed the request itself before filing (no filed list yet): the list follows it, for that request
-  const after = implicitOn(state) && !cur0 && state.tasks.length && !hasFiled(state) ? state.tasks[state.tasks.length - 1] : null;
+  const after = implicitOn(state) && !curAfterReset && state.tasks.length && !hasFiled(state) ? state.tasks[state.tasks.length - 1] : null;
   if (state.tasks.length && !over && !after) return err(`${state.tasks.length} tasks are already filed; use add_task to add another one, or list_tasks to see them`);
   const r = normalizeTasks(rawTasks, { notes: plannerNotesOn(state) });
   if (r.error) return err(r.error);
@@ -667,7 +712,7 @@ export function fileTasks(state, rawTasks, at = {}) {
   }
   if (focuses(state)) {
     if (over || after) state.request = (over || after).details;   // the request the list was filed from (kept as it arrived: already unquoted and clipped)
-    else if (at.request != null && state.request == null) state.request = clipRequest(at.request);
+    else if (at.request != null && (state.request == null || resetClosed)) state.request = clipRequest(at.request);
     if (at.git !== undefined && state.git == null) state.git = at.git;
     if (at.files !== undefined) state.files = at.files;
   }
@@ -778,11 +823,26 @@ export const CHOICE_BLOCK = `<task_planning>\n${CHOICE_GATE}\n</task_planning>`;
 // line and this sentence joined by one space as that build joins them (Ornith on RustingStrata false-split a single bug under 4.3-1)
 export const CHOICE_ONE_TASK = "Several symptoms of one bug, the steps of one change, and investigating then fixing one problem are each one task.";
 export const CHOICE_BLOCK_B = `<task_planning>\n${CHOICE_GATE} ${CHOICE_ONE_TASK}\n</task_planning>`;
-const choiceBlock = (state) => (featureOn(state, "choice_one_task") ? CHOICE_BLOCK_B : CHOICE_BLOCK);
+// 0.4.5 (direct_path; Kyle 12-16): three choices by how much planning the request needs. Direct = no todo list and no task
+// list (answering, looking up, tools allowed, no file change); one task = a todo list; task list = several separate pieces.
+export const CHOICE_GATE_45 = "Before you start working, decide which of these three fits the request, and make that call first:\n" +
+  "- Direct: no todo list is needed. You answer or look something up, with no change to any file. Call start_direct().\n" +
+  "- One task: you need a todo list with steps to work through, but it is one piece of work. Call start_single_task().\n" +
+  "- Task list: the request is several separate pieces of work that can each be done on their own. Call start_multi_task().\n" +
+  "If you're not sure, choose one task.";
+export const CHOICE_BLOCK_45 = `<task_planning>\n${CHOICE_GATE_45} ${CHOICE_ONE_TASK}\n</task_planning>`;
+const choiceBlock = (state) => (directOn(state) ? CHOICE_BLOCK_45 : featureOn(state, "choice_one_task") ? CHOICE_BLOCK_B : CHOICE_BLOCK);
 export const CHOICE_TOOLS = Object.freeze(["start_multi_task", "start_single_task"]);
+export const START_DIRECT = "start_direct";
+export const CHOICE_TOOLS_45 = Object.freeze([...CHOICE_TOOLS, START_DIRECT]);
 export const CHOICE_LIMIT = 3;
 export const CHOICE_FIRST = "Before anything else, call start_single_task() or start_multi_task(): nothing else first.";   // the re-prompt
 export const CHOICE_REFUSED = "Not run: before anything else, call start_single_task() or start_multi_task(): nothing else first.";
+export const CHOICE_FIRST_45 = "Before anything else, call start_direct(), start_single_task() or start_multi_task(): nothing else first.";
+export const CHOICE_REFUSED_45 = "Not run: before anything else, call start_direct(), start_single_task() or start_multi_task(): nothing else first.";
+export const DIRECT_TEXT = "Noted: this request needs no todo list or task list. Answer it or look it up directly. Make no file changes; if it turns out to need changes, call start_single_task() first.";
+export const DIRECT_AGAIN = "Already noted: this request needs no todo list or task list.";
+export const DIRECT_REFUSED = "Not run: this is a direct answer, with no file changes. Call start_single_task() to make changes.";
 export const NO_CHOICE_TEXT = "Not run: no choice is needed any more, so work on the request as one task. Make this call again to run it.";
 // start_single_task's reply: the todo guidance the v1-3 system prompt no longer carries (Kyle 11-28; one constant to edit)
 export const TODO_GUIDE = [
@@ -824,16 +884,24 @@ const requestId = (state) => { const last = state.tasks[state.tasks.length - 1];
 // the current request's choice record (created on its first refusal, choice or re-prompt); earlier requests' stay in the list
 function choiceOf(state, create = false) {
   if (!Array.isArray(state.choices)) state.choices = [];
+  const batch = state.batch || 0;
   const id = requestId(state);
   const c = state.choices[state.choices.length - 1];
-  if (c && c.task === id) return c;
+  if (c && c.task === id && (c.batch || 0) === batch) return c;
   if (!create) return null;
-  const n = { task: id, choice: null, tool: null, via: null, calls_before: 0, refused: 0, refused_calls: 0, refused_tools: [], reprompted: false,
+  const n = { task: id, ...(batch ? { batch } : {}), choice: null, tool: null, via: null, calls_before: 0, refused: 0, refused_calls: 0, refused_tools: [], reprompted: false,
               step: null, strike_step: null, at: null };
   state.choices.push(n);
   return n;
 }
 export function choiceRecord(state) { return choiceOn(state) ? choiceOf(state) : null; }
+// 0.4.5 (direct_path, on with the 0.4.5 keys): the request was answered as direct and no list is filed or started for it
+const directOn = (state) => featureOn(state, "direct_path");
+const directPending = (state) => {
+  if (!directOn(state) || hasFiled(state) || state.started) return false;
+  const c = choiceOf(state);
+  return !!(c && c.choice === "direct");
+};
 // the current request still needs its choice: no list filed or started for it, nothing chosen yet
 export function choicePending(state) {
   if (!choiceOn(state) || hasFiled(state) || state.started) return false;
@@ -848,11 +916,12 @@ const decided = (c) => ({ event: "choice", choice: c.choice, tool: c.tool, via: 
 export function choiceGate(state, tool, { step, args } = {}) {
   if (!choicePending(state)) return null;
   const name = String(tool);
-  if (CHOICE_TOOLS.includes(name)) return null;
+  const tools = directOn(state) ? CHOICE_TOOLS_45 : CHOICE_TOOLS;
+  if (tools.includes(name)) return null;
   let label = name;
   if (name === "invalid") {
     const meant = args && typeof args === "object" && typeof args.tool === "string" ? args.tool : "";
-    if (CHOICE_TOOLS.includes(meant)) return null;
+    if (tools.includes(meant)) return null;
     label = `invalid:${meant || "?"}`;
   }
   const c = choiceOf(state, true);
@@ -864,14 +933,86 @@ export function choiceGate(state, tool, { step, args } = {}) {
     Object.assign(c, { choice: "no_choice", tool: null, via: "refusals", step: step ?? null, at: Date.now() });
     return { block: NO_CHOICE_TEXT, event, decided: decided(c) };
   }
-  return { block: CHOICE_REFUSED, event };
+  return { block: directOn(state) ? CHOICE_REFUSED_45 : CHOICE_REFUSED, event };
+}
+// 0.4.5 (direct_path): start_direct. Before any choice it is the choice; after it, a file-changing call is refused (directGate)
+// until start_single_task / start_multi_task changes the choice. -> {output, event}
+export function startDirect(state, { step, at = Date.now() } = {}) {
+  if (choicePending(state)) {
+    const c = choiceOf(state, true);
+    Object.assign(c, { choice: "direct", tool: START_DIRECT, via: "tool", step: step ?? null, at });
+    return { output: DIRECT_TEXT, event: decided(c) };
+  }
+  const c = choiceOf(state);
+  if (c && c.choice === "direct") return { output: DIRECT_AGAIN, event: { event: "choice-again", tool: START_DIRECT, first: "direct" } };
+  return { output: hasFiled(state) || state.started ? MULTI_AGAIN : SINGLE_AGAIN, event: { event: "choice-again", tool: START_DIRECT, first: c ? c.choice : null } };
+}
+// 0.4.5 (direct_path): in a direct request a file-changing call (changesFiles: a file tool, or a bash command that writes) is refused.
+// -> null | {block, event}
+export function directGate(state, tool, { args } = {}) {
+  if (!directOn(state)) return null;
+  const c = choiceOf(state);
+  if (!c || c.choice !== "direct") return null;
+  if (!changesFiles(String(tool), args)) return null;
+  c.refused_writes = (c.refused_writes || 0) + 1;
+  return { block: DIRECT_REFUSED, event: { event: "direct-refused", tool: String(tool), n: c.refused_writes } };
+}
+// 0.4.5 (divider_split; Kyle 12-16): a message with the divider `~!@` in it is a task list the user has already made. Each
+// non-empty part is a task, in order (the text before the first divider is task 1). With no open list the parts are filed
+// as the list (the choice is multi, so no gate asks again); with an open list each part is added with add_task, so the new
+// work waits until the end.
+export const DIVIDER = "~!@";
+const dividerOn = (state) => featureOn(state, "divider_split");
+export function dividerSegments(text) {
+  const s = String(text || "");
+  if (!s.includes(DIVIDER)) return null;
+  const parts = s.split(DIVIDER).map((x) => x.trim()).filter(Boolean);
+  return parts.length ? parts : null;
+}
+const taskFromText = (text) => ({ title: (text.split("\n")[0].trim() || "Task").slice(0, 120), details: text });
+export function divideMessage(state, parts, at = {}) {
+  if (!dividerOn(state) || !parts || !parts.length) return null;
+  if (hasFiled(state) && currentTask(state)) {
+    const outs = parts.map((p) => addTask(state, taskFromText(p), at));
+    const failed = outs.filter((o) => String(o.output).startsWith("Error")).length;
+    return { event: "divided", mode: "add", n: parts.length, failed };
+  }
+  const r = fileTasks(state, parts.map(taskFromText), at);
+  if (String(r.output).startsWith("Error")) return { event: "divided", mode: "failed", n: parts.length, reason: String(r.output).slice(0, 200) };
+  const c = choiceOf(state, true);
+  Object.assign(c, { choice: "multi", tool: "divider", via: "divider", step: at.step ?? null, at: at.at ?? Date.now() });
+  return { event: "divided", mode: "file", n: parts.length };
+}
+// 0.4.5 (resume_frame; Kyle 12-16): while a task list is open, the user's next message goes to the model with the whole list, the
+// current task and what a new message can mean (add_task to defer new work, task_note to keep what matters, otherwise continue).
+// markUserMessage is called on every user message; frameFor gives the text the view adds to that message on each step.
+const resumeOn = (state) => featureOn(state, "resume_frame");
+export function markUserMessage(state, { divider = false, msg = null } = {}) {
+  if (!resumeOn(state)) return false;
+  const open = !divider && hasFiled(state) && !!currentTask(state);
+  if (!open) { delete state.frame; return false; }
+  state.frame = { msg: msg || null };
+  return true;
+}
+/** A task list is filed and still has an open task (the state a divider message adds to, and a framed message is sent into). */
+export function listOpen(state) { return !!state && hasFiled(state) && !!currentTask(state); }
+export function frameFor(state) {
+  if (!resumeOn(state) || !state.frame || !hasFiled(state)) return null;
+  const cur = currentTask(state);
+  if (!cur) return null;
+  return [
+    "You are in the middle of this task list:",
+    ...listLines(state),
+    `You are working on task ${cur.id}: ${cur.title}.`,
+    "You have just been given a new message while in the middle of this work. If it is a new piece of work to put off until the end, call add_task(task). If it is not a new task, take it into account and carry on, recording anything worth keeping with task_note. If it is only an instruction to continue, then continue.",
+  ].join("\n");
 }
 // start_multi_task ("multi") / start_single_task ("single"). Multi = start_task_list exactly (its result and the started
 // state); single = the no-list flow. After a choice: single again says so; multi after single / no_choice starts the list
 // (the model changed its mind, as file_tasks would file one in 0.4.2-3's no-list flow; the first choice stays the record).
 export function startChoice(state, which, { step, at = Date.now() } = {}) {
   const tool = which === "multi" ? "start_multi_task" : "start_single_task";
-  if (choicePending(state)) {
+  if (choicePending(state) || directPending(state)) {   // 0.4.5: a direct request changed to a task (its choice is replaced)
     const c = choiceOf(state, true);
     Object.assign(c, { choice: which, tool, via: "tool", step: step ?? null, at });
     if (which !== "multi") {
@@ -1201,6 +1342,7 @@ export function bashWrites(command, cwd = "") { return BASH_WRITES(command, cwd)
 export const EDGE_CHECK = "Are there any edge cases you might have missed in this implementation? Check them and fix any you find. If you find nothing, leave the code as it is and say so.";
 const edgeOn = (state) => featureOn(state, "edge_check");
 const improveOn = (state) => featureOn(state, "improve_check");          // 0.4.4c
+const collectedCloseOn = (state) => featureOn(state, "collected_close"); // 0.4.5
 const closingOn = (state) => edgeOn(state) || improveOn(state);         // 0.4.4c: the request's closing record serves both turns
 /** Does this tool call change a file (a file tool, or a bash command that writes one)? */
 export function changesFiles(tool, args) {
@@ -1258,6 +1400,40 @@ export function edgeCheckFollowup(state, opts = DEFAULTS) {
   if (capReached(state, opts)) return null;
   e.sent = true; state.prompts += 1;
   return { kind: "edge-check", text: EDGE_CHECK };
+}
+// 0.4.5 (collected_close): collect the closing summary and the suggested improvements into one final response
+// headed "## Summary" and "## Suggested improvements" (without adding edge-check findings).
+const HAS_BOTH_COLLECTED_HEADS = /(?:^|\n)\s*(?:#{1,6}\s*)?Summary:?\s*(?:\n|$)[\s\S]*?(?:^|\n)\s*(?:#{1,6}\s*)?Suggested improvements:?\s*(?:\n|$)/i;
+function stripLeadingHeading(text, word) {
+  const rx = new RegExp(`^\\s*(?:#{1,6}\\s*)?${word.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}:?\\s*(?:\\n+|$)`, "i");
+  return String(text || "").trim().replace(rx, "").trim();
+}
+export function collectedSummaryFromTasks(state) {
+  if (!state || !Array.isArray(state.tasks) || !state.tasks.length) return "Done.";
+  return state.tasks.map((t) => {
+    const body = String(t.report || t.summary || t.reason || STATUS_LABEL[t.status] || "done").trim();
+    return `- ${t.id}. ${t.title}: ${body}`;
+  }).join("\n");
+}
+export function formatCollectedOutput(summaryText, improvementsText) {
+  const impRaw = String(improvementsText || "").trim();
+  if (HAS_BOTH_COLLECTED_HEADS.test(impRaw)) return impRaw;
+  const sum = stripLeadingHeading(summaryText, "Summary") || "Done.";
+  const imp = stripLeadingHeading(impRaw, "Suggested improvements") || "None.";
+  return `${COLLECTED_SUMMARY_HEAD}\n${sum}\n\n${COLLECTED_IMPROVE_HEAD}\n${imp}`;
+}
+export function noteClosingSummary(state, text) {
+  if (!collectedCloseOn(state) || !state.edge || state.edge.sent || state.edge.improved || state.edge.summary) return false;
+  const clean = String(text || "").trim();
+  if (!clean) return false;
+  state.edge.summary = clean;
+  return true;
+}
+export function collectOnImprove(state, improvementsText) {
+  if (!collectedCloseOn(state) || !state.edge || !state.edge.improved || state.edge.collected) return null;
+  state.edge.collected = true;
+  const summary = state.edge.summary || collectedSummaryFromTasks(state);
+  return { text: formatCollectedOutput(summary, improvementsText) };
 }
 export const WRITE_TOOLS = Object.freeze(["edit", "write", "multiedit", "patch", "apply_patch"]);
 export const WRITE_REFUSED = "Not run: before your first change, write a short step list for this task with todowrite.";
@@ -1338,7 +1514,7 @@ function choiceFollowup(state, cur, opts) {
   if (c.reprompted) { Object.assign(c, { choice: "no_choice", tool: null, via: "reprompt", at: Date.now() }); return null; }
   if (capReached(state, opts)) return null;
   c.reprompted = true; state.prompts += 1;
-  return { kind: "choice", task: cur.id, text: CHOICE_FIRST };
+  return { kind: "choice", task: cur.id, text: directOn(state) ? CHOICE_FIRST_45 : CHOICE_FIRST };
 }
 
 // `note`: an optional short summary of what changed. focus mode: no summary; `handoff`, what the remaining tasks need
@@ -1691,10 +1867,12 @@ export function markBoundary(state, prevTaskId, by) {
     for (const f of by.files) if (!was.has(f.s + "\0" + f.p)) noteFileFor(state, taskById(state, prevTaskId), "changed", String(f.p).split(" -> ").pop());
   }
   if (by.files !== undefined) state.files = by.files;
+  const nextN = Math.max(state.boundary_seq || 0, state.boundary ? state.boundary.n : 0) + 1;
   state.boundary = {
-    n: (state.boundary ? state.boundary.n : 0) + 1, task: now, at: by.at, message: by.message || null,
+    n: nextN, task: now, at: by.at, message: by.message || null,
     start_text: by.tool ? startText(state) : null,
   };
+  if (state.batch) state.boundary_seq = nextN;
   return state.boundary;
 }
 
@@ -1760,10 +1938,14 @@ export function viewMessages(state, msgs) {
   };
   let keep = msgs.filter((m) => !before(m));
   if (b.hollow_at) keep = withoutHollowCompaction(keep, b);
+  if (b.after_reset) {
+    const firstUserIdx = keep.findIndex((m) => m.info && m.info.role === "user");
+    if (firstUserIdx > 0) keep = keep.slice(firstUserIdx);
+  }
   const first = keep[0];
   if (first && first.info && (first.info.id === `msg-task-start-${b.n}` || ((first.parts || [])[0] || {}).id === `${first.info.id}-task-start`)) return keep;   // already applied
   const firstIsUser = keep.length > 0 && keep[0].info && keep[0].info.role === "user";
-  const text = closingHead(state, keep) || b.start_text || (firstIsUser ? null : CONTINUE_PLAIN);
+  const text = closingHead(state, keep) || b.start_text || (firstIsUser || b.after_reset ? null : CONTINUE_PLAIN);
   if (text) {
     const ref = keep[0] || msgs[msgs.length - 1] || { info: {} };
     const sid = (ref.info && ref.info.sessionID) || state.session;
@@ -2064,14 +2246,15 @@ export function seeRequest(state, raw, { continueTexts = [], interaction } = {})
       }
     }
   }
-  if (state.tasks.length >= LIMITS.tasks) return { event: "task-cap", task: cur ? cur.id : null };
   if (cur && cur.implicit) { cur.status = "done"; cur.closed_by = "next-request"; }
+  const archived = multiTurnResetOn(state) && hasFiled(state) && !currentTask(state) ? resetFinishedBatch(state) : 0;
+  if (state.tasks.length >= LIMITS.tasks) return { event: "task-cap", task: cur ? cur.id : null };
   const t = newTask(state, state.tasks.length + 1, { title: implicitTitle(text) || "Request", details: text }, true);
   state.tasks.push(t);
   // v4.2.1 (file_first): a list started for the last request and never filed is not this request's: its gate (refusals,
   // "call file_tasks now") would apply to a request the model never said holds several tasks. This one gets its own gate.
   const unstarted = gated(state) ? (state.started = null, true) : false;
-  return { event: "implicit-task", id: t.id, chars: text.length, ...(unstarted ? { unstarted: true } : {}) };
+  return { event: "implicit-task", id: t.id, chars: text.length, ...(unstarted ? { unstarted: true } : {}), ...(archived ? { reset: archived } : {}) };
 }
 
 // v4.2 (interactive_answers): the interaction modes. The mode's owner (another plugin) publishes "plan-first" while the

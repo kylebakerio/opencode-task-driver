@@ -12,7 +12,13 @@
 // 0.4.4-cb3's todoBeforeWrite off: focus is then 0.4.4-cb2's exactly (test/cb3-compat.test.js); part of CB_OFF (so of every older set)
 // 0.4.4b's edgeCheck off: focus is then 0.4.4's exactly (test/v44b-edge.test.js); part of CB3_OFF (so of every older set)
 // 0.4.4c's improveCheck and continueLast off: focus is then 0.4.4b's exactly (test/v44c-closing.test.js); part of V44B_OFF (so of every older set)
-export const V44C_OFF = Object.freeze({ improveCheck: false, continueLast: false });
+// 0.4.4d's multiTurnReset off: focus is then 0.4.4c's exactly (test/v44d-multiturn.test.js); part of V44C_OFF (so of every older set)
+// 0.4.5 (directPath): the direct path off, so the choice gate, its wording and the start tools are 0.4.4d's exactly
+// (test/v45-direct.test.js); part of V44D_OFF (so of every older set)
+// 0.4.5: collectedClose (drops edgeCheck by default and collects summary + improvements), directPath, dividerSplit, resumeFrame off -> 0.4.4d exactly
+export const V45_OFF = Object.freeze({ directPath: false, dividerSplit: false, resumeFrame: false, collectedClose: false, plainToolDesc: false });
+export const V44D_OFF = Object.freeze({ multiTurnReset: false, ...V45_OFF });
+export const V44C_OFF = Object.freeze({ improveCheck: false, continueLast: false, ...V44D_OFF });
 export const V44B_OFF = Object.freeze({ edgeCheck: false, ...V44C_OFF });
 export const CB3_OFF = Object.freeze({ todoBeforeWrite: false, ...V44B_OFF });   // (it takes bashWriteGate and 0.4.4-cb4's investigateFirst with it)
 // 0.4.4-cb's three off: focus is then 0.4.4-c2's exactly (test/cb-compat.test.js); part of C2_OFF (so of every older set)
